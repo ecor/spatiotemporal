@@ -15,7 +15,14 @@
 ##
 ## With the "postgres" backend the connection uses the standard PostgreSQL
 ## environment variables (PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD) or
+<<<<<<< HEAD
 ## ~/.pgpass. From your own computer, first open an SSH tunnel:
+=======
+## ~/.pgpass, or the credentials in the .env file of docker-compose, if
+## STDB_ENV_FILE is set to its path, e.g.
+##   STDB_BACKEND=postgres STDB_ENV_FILE=inst/docker/.env Rscript all_spatiotemporal_examples.R
+## From your own computer, first open an SSH tunnel:
+>>>>>>> 4c67060fcb9745d92b92f81c86d70493e4baf938
 ##   ssh -N -L 5432:127.0.0.1:5432 ecor@rendena103.cloud
 ##
 ## The examples that WRITE to the database (put_in_table, write_db_to_postgres)
@@ -34,8 +41,13 @@ has <- function(pkg) requireNamespace(pkg, quietly = TRUE)
 data(db)
 
 if (backend == "postgres") {
+<<<<<<< HEAD
   x <- stdb_connect()
   
+=======
+  x <- stdb_connect()   # reads STDB_ENV_FILE (.env of docker-compose) if set
+
+>>>>>>> 4c67060fcb9745d92b92f81c86d70493e4baf938
   ## write_db_to_postgres(): if the database is EMPTY (no ts table) and
   ## STDB_RUN_WRITE_EXAMPLES=true, data(db) is copied into it, creating the
   ## schema as well (TimescaleDB if available). It takes a few minutes (~7.6 M rows).
@@ -194,7 +206,7 @@ if (!is_db_connection(x) || run_write_examples) {
   new_providers <- data.table(name = c("asdf", "qwerty"))
   x <- put_in_table(new_providers, db = x, table_name = table_name)
   if (is_db_connection(x)) print(attr(x, "inserted_id"))   # ids assigned by the database
-  
+
   table_name <- "variable"
   new_variable_name <- "rainfall"
   new_variables <- data.table(name = new_variable_name, provider_name = "asdf")
@@ -211,7 +223,7 @@ if (!is_db_connection(x) || run_write_examples) {
 ## (write_db_to_postgres() is at the beginning of the script)
 ## -----------------------------------------------------------------------------
 if (is_db_connection(x)) {
-  
+
   ## reading the database into an R object with the structure of db
   ## (warning: the ts table can be very large)
   db_small <- read_db_from_postgres(x, tables = c("provider", "variable", "p"))

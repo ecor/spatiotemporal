@@ -30,6 +30,12 @@ NULL
 #'   \code{PGPASSWORD}); \code{password} can also be stored in \code{~/.pgpass}.
 #' @param driver DBI driver package: \code{"RPostgres"} (default, if installed)
 #'   or \code{"RPostgreSQL"}.
+#' @param env_file optional path of the \code{.env} file used by
+#'   \code{inst/docker/docker-compose.yml} (default: environment variable
+#'   \code{STDB_ENV_FILE}). If given, \code{POSTGRES_DB}, \code{POSTGRES_USER},
+#'   \code{POSTGRES_PASSWORD}, \code{STDB_BIND} and \code{STDB_PORT} are read
+#'   from it and used for the arguments not explicitly passed to the function.
+#'   See \code{\link{read_env_file}}.
 #' @param ... further arguments passed to \code{\link[DBI]{dbConnect}}.
 #'
 #' @return a \code{DBIConnection} object. Close it with
@@ -44,6 +50,8 @@ NULL
 #' ## e.g. through an SSH tunnel to rendena103.cloud:
 #' ##   ssh -N -L 5432:127.0.0.1:5432 ecor@rendena103.cloud
 #' con <- stdb_connect(dbname = "spatiotemporal", user = "ecor")
+#' ## or with the credentials of the docker-compose .env file:
+#' con <- stdb_connect(env_file = "~/local/rpackages/jrc/spatiotemporal/inst/docker/.env")
 #' variables <- get_variable(x = con)
 #' prcp <- get_ts(x = con, p_id = 49, get_variable_args = list(name = "PRCP"))
 #' DBI::dbDisconnect(con)
@@ -54,8 +62,20 @@ stdb_connect <- function(dbname = Sys.getenv("PGDATABASE", "spatiotemporal"),
                          port = as.integer(Sys.getenv("PGPORT", "5432")),
                          user = Sys.getenv("PGUSER", Sys.getenv("USER")),
                          password = Sys.getenv("PGPASSWORD", NA),
-                         driver = c("RPostgres", "RPostgreSQL"), ...) {
+                         driver = c("RPostgres", "RPostgreSQL"),
+                         env_file = Sys.getenv("STDB_ENV_FILE", NA), ...) {
   check_db_packages()
+  if (!is.na(env_file) && nchar(env_file) > 0) {
+    env <- read_env_file(env_file)
+    if (missing(dbname) && !is.null(env$POSTGRES_DB)) dbname <- env$POSTGRES_DB
+    if (missing(user) && !is.null(env$POSTGRES_USER)) user <- env$POSTGRES_USER
+    if (missing(password) && !is.null(env$POSTGRES_PASSWORD)) password <- env$POSTGRES_PASSWORD
+    if (missing(port) && !is.null(env$STDB_PORT)) port <- as.integer(env$STDB_PORT)
+    if (missing(host) && !is.null(env$STDB_BIND)) {
+      host <- env$STDB_BIND
+      if (host %in% c("0.0.0.0", "")) host <- "127.0.0.1"
+    }
+  }
   driver <- driver[sapply(driver, requireNamespace, quietly = TRUE)]
   if (length(driver) == 0) {
     stop("Install one of the packages 'RPostgres' (recommended) or 'RPostgreSQL'.")
@@ -72,6 +92,39 @@ stdb_connect <- function(dbname = Sys.getenv("PGDATABASE", "spatiotemporal"),
   con <- do.call(DBI::dbConnect, args)
   DBI::dbExecute(con, "SET TIME ZONE 'UTC'")
   con
+}
+
+#' Read a \code{.env} file
+#'
+#' Reads a file of \code{KEY=VALUE} lines, like the \code{.env} file of
+#' \code{inst/docker/docker-compose.yml}. Empty lines and comments (\code{#})
+#' are ignored, surrounding quotes are removed. Variables are NOT added to the
+#' environment of the R session.
+#'
+#' @param file path of the file.
+#' @return a named list of character strings.
+#' @export
+#' @seealso \code{\link{stdb_connect}}
+#' @examples
+#' f <- tempfile()
+#' writeLines(c("# comment", "POSTGRES_USER=ecor", "POSTGRES_PASSWORD='secret'"), f)
+#' read_env_file(f)
+#'
+read_env_file <- function(file) {
+  file <- path.expand(file)
+  if (!file.exists(file)) stop("File not found: ", file)
+  l <- trimws(readLines(file, warn = FALSE))
+  l <- l[nchar(l) > 0 & !startsWith(l, "#")]
+  l <- sub("^export[[:space:]]+", "", l)
+  l <- l[grepl("=", l, fixed = TRUE)]
+  key <- trimws(sub("=.*$", "", l))
+  val <- trimws(sub("^[^=]*=", "", l))
+  quoted <- grepl("^([\"\']).*\\1$", val)
+  val[quoted] <- substr(val[quoted], 2, nchar(val[quoted]) - 1)
+  val[!quoted] <- trimws(sub("[[:space:]]+#.*$", "", val[!quoted]))
+  out <- as.list(val)
+  names(out) <- key
+  out
 }
 
 #' Is the database a DBI connection?
