@@ -17,5 +17,7 @@
   in one script, runnable on the R object or on the database (`STDB_BACKEND`).
 * `stdb_connect(env_file = )` and `read_env_file()`: credentials read from the
   `.env` file of docker-compose (also through the `STDB_ENV_FILE` variable).
+* `bigint` columns (e.g. `ts.id`) are returned as R integers (as in `data(db)`)
+  instead of `integer64`.
 * New tests in `tests/testthat` (run only if `STDB_TEST_DBNAME` is set).
 * `DBI`, `dbplyr`, `RPostgres`/`RPostgreSQL` added to Suggests.
