@@ -11,6 +11,7 @@ stdb_connect(
   user = Sys.getenv("PGUSER", Sys.getenv("USER")),
   password = Sys.getenv("PGPASSWORD", NA),
   driver = c("RPostgres", "RPostgreSQL"),
+  env_file = Sys.getenv("STDB_ENV_FILE", NA),
   ...
 )
 }
@@ -22,6 +23,13 @@ taken from the standard PostgreSQL environment variables
 
 \item{driver}{DBI driver package: \code{"RPostgres"} (default, if installed)
 or \code{"RPostgreSQL"}.}
+
+\item{env_file}{optional path of the \code{.env} file used by
+\code{inst/docker/docker-compose.yml} (default: environment variable
+\code{STDB_ENV_FILE}). If given, \code{POSTGRES_DB}, \code{POSTGRES_USER},
+\code{POSTGRES_PASSWORD}, \code{STDB_BIND} and \code{STDB_PORT} are read
+from it and used for the arguments not explicitly passed to the function.
+See \code{\link{read_env_file}}.}
 
 \item{...}{further arguments passed to \code{\link[DBI]{dbConnect}}.}
 }
@@ -41,6 +49,8 @@ the R object \code{\link{db}}.
 ## e.g. through an SSH tunnel to rendena103.cloud:
 ##   ssh -N -L 5432:127.0.0.1:5432 ecor@rendena103.cloud
 con <- stdb_connect(dbname = "spatiotemporal", user = "ecor")
+## or with the credentials of the docker-compose .env file:
+con <- stdb_connect(env_file = "~/local/rpackages/jrc/spatiotemporal/inst/docker/.env")
 variables <- get_variable(x = con)
 prcp <- get_ts(x = con, p_id = 49, get_variable_args = list(name = "PRCP"))
 DBI::dbDisconnect(con)

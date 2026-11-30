@@ -15,7 +15,10 @@
 ##
 ## With the "postgres" backend the connection uses the standard PostgreSQL
 ## environment variables (PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD) or
-## ~/.pgpass. From your own computer, first open an SSH tunnel:
+## ~/.pgpass, or the credentials in the .env file of docker-compose, if
+## STDB_ENV_FILE is set to its path, e.g.
+##   STDB_BACKEND=postgres STDB_ENV_FILE=inst/docker/.env Rscript all_spatiotemporal_examples.R
+## From your own computer, first open an SSH tunnel:
 ##   ssh -N -L 5432:127.0.0.1:5432 ecor@rendena103.cloud
 ##
 ## The examples that WRITE to the database (put_in_table, write_db_to_postgres)
@@ -33,7 +36,7 @@ has <- function(pkg) requireNamespace(pkg, quietly = TRUE)
 data(db)
 
 if (backend == "postgres") {
-  x <- stdb_connect()
+  x <- stdb_connect()   # reads STDB_ENV_FILE (.env of docker-compose) if set
 
   ## write_db_to_postgres(): if the database is EMPTY (no ts table) and
   ## STDB_RUN_WRITE_EXAMPLES=true, data(db) is copied into it, creating the

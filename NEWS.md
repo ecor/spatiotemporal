@@ -15,5 +15,7 @@
   `write_db_to_postgres()`, `read_db_from_postgres()`.
 * `inst/docker/all_spatiotemporal_examples.R`: all the examples of the package
   in one script, runnable on the R object or on the database (`STDB_BACKEND`).
+* `stdb_connect(env_file = )` and `read_env_file()`: credentials read from the
+  `.env` file of docker-compose (also through the `STDB_ENV_FILE` variable).
 * New tests in `tests/testthat` (run only if `STDB_TEST_DBNAME` is set).
 * `DBI`, `dbplyr`, `RPostgres`/`RPostgreSQL` added to Suggests.
