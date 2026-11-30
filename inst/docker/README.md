@@ -136,6 +136,17 @@ con <- stdb_connect(host = "localhost", port = 5432, dbname = "spatiotemporal",
 prcp <- get_ts(x = con, p_id = 49, get_variable_args = list(name = "PRCP"))
 ```
 
+All the examples of the package functions are collected in
+[`all_spatiotemporal_examples.R`](all_spatiotemporal_examples.R), which runs on
+both backends:
+
+```bash
+Rscript all_spatiotemporal_examples.R                          # R object data(db)
+STDB_BACKEND=postgres Rscript all_spatiotemporal_examples.R    # database (PG* variables or ~/.pgpass)
+```
+
+Examples that write to the database run only with `STDB_RUN_WRITE_EXAMPLES=true` (test databases only).
+
 ## Security
 
 * Use a strong password in `.env` and never commit `.env` to git.
