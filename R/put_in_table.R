@@ -8,6 +8,12 @@ NULL
 #' @param data.table logical option. If \code{TUE} returns a \code{data.table} object
 #' @param sf logical option.  If \code{TRUE} returns a \code{\link{sf}} object. 
 
+#' @param on_conflict only for database connections: \code{"error"} (default)
+#'   stops if a row violates a primary key or unique constraint (e.g. a value of
+#'   \code{ts} already present for the same \code{variable_id}, \code{p_id} and
+#'   \code{timestamptz}); \code{"nothing"} skips those rows
+#'   (\code{INSERT ... ON CONFLICT DO NOTHING}), so that the same data can be
+#'   loaded again safely.
 #' @param ... further arguments
 #'
 #'
@@ -40,11 +46,12 @@ NULL
 #' 
 
 
-put_in_table <- function(x,db,table_name="provider",vfilter=NULL,data.table=(table_name!="p"),sf=(table_name=="p"),...) {
+put_in_table <- function(x,db,table_name="provider",vfilter=NULL,data.table=(table_name!="p"),sf=(table_name=="p"),on_conflict=c("error","nothing"),...) {
   
   
   if (is_db_connection(db)) {
-    return(db_put_in_table(x, con = db, table_name = table_name, sf = sf))
+    return(db_put_in_table(x, con = db, table_name = table_name, sf = sf,
+                           on_conflict = match.arg(on_conflict)))
   }
 
   new_table <- db[[table_name]]

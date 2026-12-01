@@ -126,6 +126,17 @@ test_that("put_in_table inserts rows and resolves foreign keys", {
   expect_equal(nrow(tsx), 3)
   expect_equal(sort(tsx$value), c(0, 1.5, 3.2))
 
+  ## same rows again: error, or skipped with on_conflict = "nothing"
+  expect_error(put_in_table(newts, db = con, table_name = "ts"))
+  newts2 <- rbind(newts, data.table::data.table(variable_id = v$ID, p_id = pid,
+                  timestamptz = as.POSIXct("2026-11-30", tz = "UTC"),
+                  value = 7, action_id = 1), fill = TRUE)
+  con2 <- put_in_table(newts2, db = con, table_name = "ts", on_conflict = "nothing")
+  expect_length(attr(con2, "inserted_id"), 1)
+  expect_equal(nrow(get_ts(x = con, p_id = pid, variable_id = v$ID)), 4)
+  ## nullable foreign key (attribute_id) can be NA
+  expect_true(all(is.na(get_ts(x = con, p_id = pid, variable_id = v$ID)$attribute_id)))
+
   expect_error(put_in_table(data.table::data.table(name = "x", provider_name = "missing"),
                             db = con, table_name = "variable"))
 })

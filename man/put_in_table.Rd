@@ -11,6 +11,7 @@ put_in_table(
   vfilter = NULL,
   data.table = (table_name != "p"),
   sf = (table_name == "p"),
+  on_conflict = c("error", "nothing"),
   ...
 )
 }
@@ -26,6 +27,13 @@ put_in_table(
 \item{data.table}{logical option. If \code{TUE} returns a \code{data.table} object}
 
 \item{sf}{logical option.  If \code{TRUE} returns a \code{\link{sf}} object.}
+
+\item{on_conflict}{only for database connections: \code{"error"} (default)
+stops if a row violates a primary key or unique constraint (e.g. a value of
+\code{ts} already present for the same \code{variable_id}, \code{p_id} and
+\code{timestamptz}); \code{"nothing"} skips those rows
+(\code{INSERT ... ON CONFLICT DO NOTHING}), so that the same data can be
+loaded again safely.}
 
 \item{...}{further arguments}
 }
