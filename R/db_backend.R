@@ -164,6 +164,23 @@ pg2r_df <- function(x) {
   x
 }
 
+## bigint (integer64 con RPostgres) -> integer di R se i valori ci stanno,
+## altrimenti double: stessi tipi dell'oggetto R db, senza dipendere da bit64
+int64_to_r <- function(x) {
+  for (it in names(x)) {
+    v <- x[[it]]
+    if (inherits(v, "integer64")) {
+      vd <- as.numeric(v)
+      if (all(is.na(vd) | abs(vd) <= .Machine$integer.max)) {
+        x[[it]] <- as.integer(vd)
+      } else {
+        x[[it]] <- vd
+      }
+    }
+  }
+  x
+}
+
 ## colonne geometriche di una tabella (PostGIS)
 db_geometry_columns <- function(con, table_name) {
   q <- sprintf(
@@ -183,7 +200,7 @@ db_tables <- function(con) {
 ## tipi delle colonne (per i cast in scrittura)
 db_column_types <- function(con, table_name) {
   q <- sprintf(paste(
-    "SELECT column_name, data_type, udt_name FROM information_schema.columns",
+    "SELECT column_name, data_type, udt_name, is_nullable FROM information_schema.columns",
     "WHERE table_schema = current_schema() AND table_name = %s",
     "ORDER BY ordinal_position"), DBI::dbQuoteString(con, table_name))
   DBI::dbGetQuery(con, q)
@@ -268,6 +285,7 @@ db_get_table <- function(con, table_name = "ts", vfilter = NULL,
 
   res <- DBI::dbGetQuery(con, sql)
   res <- pg2r_df(res)
+  res <- int64_to_r(res)
 
   if (length(geom_cols) > 0) {
     hex <- res$stdb_geom_hex__
@@ -310,7 +328,7 @@ to_pg_text <- function(v) {
 ## Inserisce le righe di x (data.frame o sf, nomi gia' in stile PostgreSQL)
 ## nella tabella table_name, con una tabella temporanea e i cast ai tipi del
 ## database. Restituisce gli id inseriti.
-db_insert <- function(con, x, table_name, keep_id = FALSE) {
+db_insert <- function(con, x, table_name, keep_id = FALSE, on_conflict = "error") {
   types <- db_column_types(con, table_name)
   if (nrow(types) == 0) stop("Table '", table_name, "' not found in the database.")
   geom_cols <- types$column_name[types$udt_name == "geometry"]
@@ -349,21 +367,32 @@ db_insert <- function(con, x, table_name, keep_id = FALSE) {
   })
   qcols <- paste(DBI::dbQuoteIdentifier(con, cols), collapse = ", ")
   returning <- if ("id" %in% types$column_name) " RETURNING id" else ""
+  if (identical(on_conflict, "nothing")) returning <- paste0(" ON CONFLICT DO NOTHING", returning)
   sql <- sprintf("INSERT INTO %s (%s) SELECT %s FROM %s%s",
                  DBI::dbQuoteIdentifier(con, table_name), qcols,
                  paste(sel, collapse = ", "),
                  DBI::dbQuoteIdentifier(con, tmp), returning)
-  if (nchar(returning) > 0) {
-    ids <- DBI::dbGetQuery(con, sql)$id
+  ## alcuni driver (RPostgreSQL) segnalano un INSERT fallito solo con un
+  ## warning: qui diventa un errore
+  run <- function(expr) withCallingHandlers(expr, warning = function(w) {
+    if (grepl("could not|error", conditionMessage(w), ignore.case = TRUE)) {
+      stop("INSERT into '", table_name, "' failed: ", conditionMessage(w), call. = FALSE)
+    }
+  })
+  if ("id" %in% types$column_name) {
+    res <- run(DBI::dbGetQuery(con, sql))
+    if (is.null(res)) stop("INSERT into '", table_name, "' failed.")
+    ids <- int64_to_r(res)$id
   } else {
-    DBI::dbExecute(con, sql)
+    run(DBI::dbExecute(con, sql))
     ids <- integer(0)
   }
   ids
 }
 
 ## put_in_table() con database come destinazione
-db_put_in_table <- function(x, con, table_name = "provider", sf = FALSE) {
+db_put_in_table <- function(x, con, table_name = "provider", sf = FALSE,
+                            on_conflict = "error") {
   check_db_packages()
   types <- db_column_types(con, table_name)
   if (nrow(types) == 0) stop("Table '", table_name, "' not found in the database.")
@@ -391,10 +420,18 @@ db_put_in_table <- function(x, con, table_name = "provider", sf = FALSE) {
     ot <- ot[, names(ot) %in% c(xcols, fkc), drop = FALSE]
     by <- intersect(xcols, names(ot))
     x <- dplyr::left_join(x, ot, by = by)
+    ## valori di ricerca forniti ma non trovati (es. provider_name inesistente)
+    xx <- as.data.frame(if (inherits(x, "sf")) sf::st_drop_geometry(x) else x)
+    given <- rowSums(!is.na(xx[, by, drop = FALSE])) > 0
+    if (any(given & is.na(xx[[fkc]]))) {
+      stop("Values of ", paste(by, collapse = ", "), " not found in table '", namez, "'.")
+    }
   }
 
-  ## controllo chiavi esterne
-  fk_present <- intersect(fk, names(x))
+  ## controllo chiavi esterne: NA ammessi solo dove la colonna accetta NULL
+  ## (es. ts.attribute_id per variabili senza attributo)
+  fk_notnull <- types$column_name[types$is_nullable == "NO"]
+  fk_present <- intersect(intersect(fk, fk_notnull), names(x))
   if (length(fk_present) > 0) {
     xx <- if (inherits(x, "sf")) sf::st_drop_geometry(x) else x
     if (any(is.na(as.data.frame(xx)[, fk_present]))) {
@@ -402,7 +439,8 @@ db_put_in_table <- function(x, con, table_name = "provider", sf = FALSE) {
     }
   }
 
-  ids <- db_insert(con, x, table_name = table_name, keep_id = FALSE)
+  ids <- db_insert(con, x, table_name = table_name, keep_id = FALSE,
+                   on_conflict = on_conflict)
   attr(con, "inserted_id") <- ids
   con
 }

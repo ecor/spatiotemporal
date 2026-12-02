@@ -17,5 +17,14 @@
   in one script, runnable on the R object or on the database (`STDB_BACKEND`).
 * `stdb_connect(env_file = )` and `read_env_file()`: credentials read from the
   `.env` file of docker-compose (also through the `STDB_ENV_FILE` variable).
+* `bigint` columns (e.g. `ts.id`) are returned as R integers (as in `data(db)`)
+  instead of `integer64`.
+* `put_in_table(..., on_conflict = "nothing")` on a database skips rows that
+  are already present (`INSERT ... ON CONFLICT DO NOTHING`); NA values are
+  allowed in nullable foreign keys (e.g. `ts.attribute_id`); lookup values not
+  found (e.g. a wrong `provider_name`) and failed INSERTs now raise an error.
+* New vignette `spatiotemporal-db-ssod-postgres`: loading SSOD stations into
+  the PostgreSQL database (run only with `STDB_ENV_FILE` and
+  `STDB_VIGNETTE_WRITE=true`).
 * New tests in `tests/testthat` (run only if `STDB_TEST_DBNAME` is set).
 * `DBI`, `dbplyr`, `RPostgres`/`RPostgreSQL` added to Suggests.
