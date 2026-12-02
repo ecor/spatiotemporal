@@ -15,14 +15,10 @@
 ##
 ## With the "postgres" backend the connection uses the standard PostgreSQL
 ## environment variables (PGHOST, PGPORT, PGDATABASE, PGUSER, PGPASSWORD) or
-<<<<<<< HEAD
-## ~/.pgpass. From your own computer, first open an SSH tunnel:
-=======
 ## ~/.pgpass, or the credentials in the .env file of docker-compose, if
 ## STDB_ENV_FILE is set to its path, e.g.
 ##   STDB_BACKEND=postgres STDB_ENV_FILE=inst/docker/.env Rscript all_spatiotemporal_examples.R
 ## From your own computer, first open an SSH tunnel:
->>>>>>> 4c67060fcb9745d92b92f81c86d70493e4baf938
 ##   ssh -N -L 5432:127.0.0.1:5432 ecor@rendena103.cloud
 ##
 ## The examples that WRITE to the database (put_in_table, write_db_to_postgres)
@@ -41,13 +37,10 @@ has <- function(pkg) requireNamespace(pkg, quietly = TRUE)
 data(db)
 
 if (backend == "postgres") {
-<<<<<<< HEAD
-  x <- stdb_connect()
-  
-=======
-  x <- stdb_connect()   # reads STDB_ENV_FILE (.env of docker-compose) if set
 
->>>>>>> 4c67060fcb9745d92b92f81c86d70493e4baf938
+  x <- stdb_connect(env_file="/home/ecor/local/rpackages/jrc/spatiotemporal/inst/docker/.env")   # reads STDB_ENV_FILE (.env of docker-compose) if set
+
+
   ## write_db_to_postgres(): if the database is EMPTY (no ts table) and
   ## STDB_RUN_WRITE_EXAMPLES=true, data(db) is copied into it, creating the
   ## schema as well (TimescaleDB if available). It takes a few minutes (~7.6 M rows).
@@ -133,8 +126,56 @@ if (has("terra")) {
 ## -----------------------------------------------------------------------------
 p  <- get_p(x = x)
 px <- p[49, ] |> st_buffer(dist = 250 * 1000)
-out <- get_ts(x = x, get_p_args = list(p = px),
-              get_variable_args = list(name = c("MIN", "MAX", "PRCP")))
+outx <- get_ts(x = x, get_p_args = list(p = px),
+              get_variable_args = list(name = c("MIN", "MAX", "PRCP"))) |> arrange(ID)
+data(db)
+#p  <- get_p(x = x)
+#px <- p[49, ] |> st_buffer(dist = 250 * 1000)
+outdb <- get_ts(x = db, get_p_args = list(p = px),
+               get_variable_args = list(name = c("MIN", "MAX", "PRCP")))
+
+cc <- identical(names(outx),names(outdb))
+if (!cc) stop("db nd x mismatch!")
+vi <- list()
+for (it in names(outx)) {
+  
+  print(it)
+  vi[[it]] <- identical(outx[,..it],outdb[,..it])
+  
+}
+
+###
+cast_like <- function(x, template) {
+  x <- copy(as.data.table(x))                # do not modify the original by reference
+  for (col in intersect(names(x), names(template))) {
+    ref <- template[[col]]
+    cls <- class(ref)[1]
+    v   <- x[[col]]
+    if (identical(class(v), class(ref))) next  # already the same type
+    newv <- switch(cls,
+                   integer64 = bit64::as.integer64(v),
+                   integer   = as.integer(v),
+                   numeric   = as.numeric(v),
+                   character = as.character(v),
+                   logical   = as.logical(v),
+                   factor    = factor(v, levels = levels(ref)),
+                   Date      = as.Date(v),
+                   POSIXct   = as.POSIXct(v, tz = attr(ref, "tzone")),  # keep the template time zone
+                   methods::as(v, cls)                    # any other class
+    )
+    set(x, j = col, value = newv)            # in-place column replacement
+  }
+  x
+}
+
+outdb2 <- cast_like(outdb, outx)
+
+## check
+sapply(outdb2, function(v) class(v)[1])
+sapply(outx,   function(v) class(v)[1])
+all.equal(outdb2, outx, check.attributes = FALSE)
+
+###
 
 ## precipitation at one site
 px <- p[49, ] |> st_buffer(dist = 1)
@@ -222,7 +263,8 @@ if (!is_db_connection(x) || run_write_examples) {
 ## "postgres" backend only: reading the database into an R object
 ## (write_db_to_postgres() is at the beginning of the script)
 ## -----------------------------------------------------------------------------
-if (is_db_connection(x)) {
+disconnect <- TRUE
+if (is_db_connection(x) & disconnect) {
 
   ## reading the database into an R object with the structure of db
   ## (warning: the ts table can be very large)

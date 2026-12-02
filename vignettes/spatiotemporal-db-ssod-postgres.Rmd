@@ -5,8 +5,11 @@ date: "`r Sys.Date()`"
 output: rmarkdown::html_vignette
 vignette: >
   %\VignetteIndexEntry{Loading SSOD weather stations into the spatiotemporal PostgreSQL database}
-  %\VignetteEngine{knitr::rmarkdown}
   %\VignetteEncoding{UTF-8}
+  %\VignetteEngine{knitr::rmarkdown}
+editor_options: 
+  markdown: 
+    wrap: 72
 ---
 
 ```{r setup, include = FALSE}
@@ -41,48 +44,53 @@ if (!run_vignette) {
 
 # Introduction
 
-This vignette loads the weather stations of NOAA's **Synoptic Surface Summary
-of the Day, version 2** (SSOD, the successor of the Global Summary of the Day /
-GSOD) for one country and a range of years into the **PostgreSQL / PostGIS /
-TimescaleDB** database of the `spatiotemporal` package (see `inst/docker`).
-See the
-[SSOD dataset page](https://catalog.data.gov/dataset/synoptic-summary-of-the-day-ssod-version-2)
+This vignette loads the weather stations of NOAA's **Synoptic Surface
+Summary of the Day, version 2** (SSOD, the successor of the Global
+Summary of the Day / GSOD) for one country and a range of years into the
+**PostgreSQL / PostGIS / TimescaleDB** database of the `spatiotemporal`
+package (see `inst/docker`). See the [SSOD dataset
+page](https://catalog.data.gov/dataset/synoptic-summary-of-the-day-ssod-version-2)
 for details on the data.
 
-It follows the same steps as the vignette *Spatiotemporal DB schema with SSOD
-data*, which fills the R object `db`. Here, the tables are written directly into
-the database through `put_in_table()`, using a DBI connection in place of `db`:
+It follows the same steps as the vignette *Spatiotemporal DB schema with
+SSOD data*, which fills the R object `db`. Here, the tables are written
+directly into the database through `put_in_table()`, using a DBI
+connection in place of `db`:
 
-1. connection to the database, using the credentials of the `.env` file;
-2. registry rows: provider `ssod`, a project, a new action and the missing
-   variables;
-3. download (with a local cache) of the SSOD CSV files from NCEI;
-4. insertion of the new stations into table `p`;
-5. insertion of the time series into table `ts` (TimescaleDB hypertable);
-6. checks on the loaded data.
+1.  connection to the database, using the credentials of the `.env`
+    file;
+2.  registry rows: provider `ssod`, a project, a new action and the
+    missing variables;
+3.  download (with a local cache) of the SSOD CSV files from NCEI;
+4.  insertion of the new stations into table `p`;
+5.  insertion of the time series into table `ts` (TimescaleDB
+    hypertable);
+6.  checks on the loaded data.
 
-The procedure can be run again safely: existing stations are not inserted
-twice, and time series values already present (same `variable_id`, `p_id` and
-`timestamptz`) are skipped (`put_in_table(..., on_conflict = "nothing")`).
-Running it again with a longer range of years only adds the new data.
+The procedure can be run again safely: existing stations are not
+inserted twice, and time series values already present (same
+`variable_id`, `p_id` and `timestamptz`) are skipped
+(`put_in_table(..., on_conflict = "nothing")`). Running it again with a
+longer range of years only adds the new data.
 
 ## Requirements
 
-* The Docker database of `inst/docker` running, with the schema and the GSOD
-  variables and attributes of `data(db)` already loaded (as done by the Docker
-  image or by `write_db_to_postgres()`).
-* The R packages `DBI`, `dbplyr`, `RPostgres` (or `RPostgreSQL`), `httr`,
-  `xml2`, `countrycode`, `purrr`; `terra` and `ggplot2` for the final plots.
-* If R does not run on the database server, an SSH tunnel to its port (the
-  `STDB_PORT` of the `.env` file), e.g.:
+-   The Docker database of `inst/docker` running, with the schema and
+    the GSOD variables and attributes of `data(db)` already loaded (as
+    done by the Docker image or by `write_db_to_postgres()`).
+-   The R packages `DBI`, `dbplyr`, `RPostgres` (or `RPostgreSQL`),
+    `httr`, `xml2`, `countrycode`, `purrr`; `terra` and `ggplot2` for
+    the final plots.
+-   If R does not run on the database server, an SSH tunnel to its port
+    (the `STDB_PORT` of the `.env` file), e.g.:
 
-```
+```         
 ssh -N -L 55432:127.0.0.1:55432 ecor@rendena103.cloud
 ```
 
 The vignette is then built with:
 
-```r
+``` r
 Sys.setenv(STDB_ENV_FILE = "~/local/rpackages/jrc/spatiotemporal/inst/docker/.env",
            STDB_VIGNETTE_WRITE = "true")
 rmarkdown::render("vignettes/spatiotemporal-db-ssod-postgres.Rmd")
@@ -90,8 +98,9 @@ rmarkdown::render("vignettes/spatiotemporal-db-ssod-postgres.Rmd")
 
 # Parameters
 
-Country, years and the local folder where the downloaded CSV files are kept.
-The folder works as a cache: files already downloaded are not downloaded again.
+Country, years and the local folder where the downloaded CSV files are
+kept. The folder works as a cache: files already downloaded are not
+downloaded again.
 
 ```{r parameters}
 library(spatiotemporal)
@@ -111,8 +120,8 @@ country_prefix
 
 # Connection to the database
 
-`stdb_connect()` reads database name, user, password, host and port from the
-`.env` file of the Docker database (`STDB_ENV_FILE`).
+`stdb_connect()` reads database name, user, password, host and port from
+the `.env` file of the Docker database (`STDB_ENV_FILE`).
 
 ```{r connection}
 con <- stdb_connect(env_file = Sys.getenv("STDB_ENV_FILE"))
@@ -130,10 +139,11 @@ n_before
 
 # Registry tables: provider, project, action, variables
 
-The provider `ssod` and the project are created only if they do not exist yet.
-A new action is created at each run: it records who loaded the data and when,
-and it is referenced by all the new rows of `ts`. With a database, the new
-identifiers assigned by PostgreSQL are returned in `attr(con, "inserted_id")`.
+The provider `ssod` and the project are created only if they do not
+exist yet. A new action is created at each run: it records who loaded
+the data and when, and it is referenced by all the new rows of `ts`.
+With a database, the new identifiers assigned by PostgreSQL are returned
+in `attr(con, "inserted_id")`.
 
 ```{r registry}
 ## provider
@@ -167,10 +177,10 @@ action_id <- attr(con, "inserted_id")
 get_action(x = con, ID = action_id)
 ```
 
-SSOD reports snow depth (`SNDP`) and a present-weather field, stored with the
-GSOD name `FRSHTT`. `SNDP` already exists in table `variable`; `FRSHTT` is
-added if missing. As in the R vignette, both are associated with the `gsod`
-provider, because they are GSOD-standard field names.
+SSOD reports snow depth (`SNDP`) and a present-weather field, stored
+with the GSOD name `FRSHTT`. `SNDP` already exists in table `variable`;
+`FRSHTT` is added if missing. As in the R vignette, both are associated
+with the `gsod` provider, because they are GSOD-standard field names.
 
 ```{r variables}
 new_variables <- data.table(
@@ -194,12 +204,13 @@ attributes[, .(ID, name, variable_name)]
 
 # Download of the SSOD data
 
-For each year, the list of the station files of the country is read from the
-S3-compatible listing of the NCEI "by-year" access point
+For each year, the list of the station files of the country is read from
+the S3-compatible listing of the NCEI "by-year" access point
 (`https://www.ncei.noaa.gov/oa/synoptic-summary-of-the-day/v2/access/by-year/`),
-with prefix `SSOD_<FIPS country code>`. The list of stations is therefore not
-hard-coded, and it follows the stations added or dropped over time. If the
-listing is not reachable, the files already present in the local cache are used.
+with prefix `SSOD_<FIPS country code>`. The list of stations is
+therefore not hard-coded, and it follows the stations added or dropped
+over time. If the listing is not reachable, the files already present in
+the local cache are used.
 
 ```{r download-functions}
 library(httr)
@@ -286,10 +297,11 @@ station_summary
 
 # From SSOD to GSOD names
 
-The SSOD columns correspond to the GSOD fields used in tables `variable` and
-`attribute` of the database. Columns are renamed by name. The values are loaded
-as they are in the SSOD files: check the units in the SSOD documentation against
-the descriptions in table `variable`. Missing values (`-9999.9`) become `NA`.
+The SSOD columns correspond to the GSOD fields used in tables `variable`
+and `attribute` of the database. Columns are renamed by name. The values
+are loaded as they are in the SSOD files: check the units in the SSOD
+documentation against the descriptions in table `variable`. Missing
+values (`-9999.9`) become `NA`.
 
 ```{r lookup}
 ssod2gsod <- c(
@@ -343,12 +355,12 @@ str(w)
 
 # New stations in table `p`
 
-One row per station, with coordinates and name. Since the SSOD files carry no
-station-history information, `BEGIN`/`END` are the first and last dates found in
-this download, and the country fields come from the parameters above. Stations
-already in the database (same `SSOD_<STATION>` code in `name2`) are not
-inserted again. The column `provider_name` is used by `put_in_table()` to find
-`provider_id`.
+One row per station, with coordinates and name. Since the SSOD files
+carry no station-history information, `BEGIN`/`END` are the first and
+last dates found in this download, and the country fields come from the
+parameters above. Stations already in the database (same
+`SSOD_<STATION>` code in `name2`) are not inserted again. The column
+`provider_name` is used by `put_in_table()` to find `provider_id`.
 
 ```{r stations}
 library(sf)
@@ -394,12 +406,12 @@ p_ssod[, c("ID", "name2")]
 
 # Time series in table `ts`
 
-The wide table is melted to the long format of `ts`: one row per station, day
-and variable. Values come from the variable columns, `attrvalue` from the
-`_ATTRIBUTES` (measurement code) columns, matched through
-`attribute$variable_name`. For `FRSHTT`, `value` is the numeric code and
-`attrvalue` the original string. Rows without both value and attribute are
-dropped.
+The wide table is melted to the long format of `ts`: one row per
+station, day and variable. Values come from the variable columns,
+`attrvalue` from the `_ATTRIBUTES` (measurement code) columns, matched
+through `attribute$variable_name`. For `FRSHTT`, `value` is the numeric
+code and `attrvalue` the original string. Rows without both value and
+attribute are dropped.
 
 ```{r ts-long}
 id_cols <- c("STATION", "DATE")
@@ -443,8 +455,8 @@ cat("Rows to insert:", nrow(ts_new), "\n")
 head(ts_new)
 ```
 
-Rows are inserted one year at a time. Values already present in the database
-(same `variable_id`, `p_id`, `timestamptz`) are skipped.
+Rows are inserted one year at a time. Values already present in the
+database (same `variable_id`, `p_id`, `timestamptz`) are skipped.
 
 ```{r ts-insert}
 inserted <- data.table(year = integer(), rows = integer(), inserted = integer())
@@ -467,8 +479,8 @@ if (sum(inserted$inserted) == 0 && nrow(new_stations) == 0) {
 # Checks
 
 Number of rows of each table after the insertion, and SSOD data in the
-database, station by station (computed by the database; `n_this_action` counts
-the values loaded by this run).
+database, station by station (computed by the database; `n_this_action`
+counts the values loaded by this run).
 
 ```{r check-counts}
 n_after <- count_rows(con)
@@ -495,8 +507,8 @@ if (requireNamespace("leaflet", quietly = TRUE)) {
 }
 ```
 
-Daily precipitation (`PRCP`) of the station with the most data, read back from
-the database with `get_ts()`:
+Daily precipitation (`PRCP`) of the station with the most data, read
+back from the database with `get_ts()`:
 
 ```{r prcp, fig.height = 4}
 library(ggplot2)
