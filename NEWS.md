@@ -26,5 +26,8 @@
 * New vignette `spatiotemporal-db-ssod-postgres`: loading SSOD stations into
   the PostgreSQL database (run only with `STDB_ENV_FILE` and
   `STDB_VIGNETTE_WRITE=true`).
+* `inst/holoviz-bd`: HoloViz (Panel) explorer that reads the stations and the
+  time series from the PostgreSQL database (credentials from the `.env` file),
+  with `run_app.R` to start it from RStudio Server.
 * New tests in `tests/testthat` (run only if `STDB_TEST_DBNAME` is set).
 * `DBI`, `dbplyr`, `RPostgres`/`RPostgreSQL` added to Suggests.

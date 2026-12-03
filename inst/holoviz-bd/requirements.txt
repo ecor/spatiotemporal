@@ -1,0 +1,7 @@
+panel>=1.5
+holoviews>=1.20
+hvplot>=0.11
+bokeh>=3.5
+pandas>=2.2
+numpy
+psycopg[binary]>=3.1   # PostgreSQL driver (libpq included in the binary wheel)
