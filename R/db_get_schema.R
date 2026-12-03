@@ -1,5 +1,19 @@
 NULL
-## schema (nomnoml) da database
+
+#' Table structure of a spatiotemporal database
+#'
+#' Database counterpart of the table structure used by
+#' \code{\link{get_schema}}: for each table, the names and types of its
+#' columns, with \code{id} renamed as \code{ID}.
+#'
+#' @param con a \code{DBIConnection}.
+#' @param tables names of the tables. If \code{NULL}, the standard tables of
+#'   the spatiotemporal schema present in the database.
+#'
+#' @return a named list of data frames of class \code{stdb_db_columns}, with
+#'   columns \code{column} and \code{type}.
+#' @keywords internal
+#' @seealso \code{\link{get_schema}}
 db_get_schema <- function(con, tables = NULL) {
   check_db_packages("DBI")
   if (is.null(tables)) {

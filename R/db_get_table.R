@@ -1,6 +1,34 @@
 NULL
-## Lettura di una tabella dal database con filtri eseguiti lato server.
-## spatial_ewkt: geometria (EWKT) per ST_Intersects sulla colonna geometrica.
+
+#' Read a table from a spatiotemporal database
+#'
+#' Database counterpart of \code{\link{get_table}}. The filters are translated
+#' into SQL with \code{dbplyr} and executed by the database; the optional
+#' spatial filter uses PostGIS \code{ST_Intersects}. Only the selected rows
+#' are transferred to R. Column \code{id} is returned as \code{ID}, the
+#' geometry as column \code{geometry} (EPSG:4326) and \code{bigint} columns as
+#' R integers.
+#'
+#' @param con a \code{DBIConnection}.
+#' @param table_name name of the table.
+#' @param vfilter character vector of conditions written as R/dplyr
+#'   expressions (e.g. \code{"p_id==49 & value > 20"}); \code{ID} can be used
+#'   for \code{id}.
+#' @param data.table logical. If \code{TRUE} the result is a
+#'   \code{data.table}.
+#' @param sf logical. If \code{TRUE} and the table has a geometry column,
+#'   the result is an \code{sf} object.
+#' @param further_args named list of filters \code{column = values}
+#'   (rows with \code{column} in \code{values}), as the \code{...} of
+#'   \code{\link{get_table}}.
+#' @param spatial_ewkt optional geometry in EWKT format (see
+#'   \code{\link{spatial_filter_ewkt}}): only the rows whose geometry
+#'   intersects it are returned.
+#' @param verbose logical. If \code{TRUE} the SQL query is printed.
+#'
+#' @return a \code{data.table}, \code{sf} or data frame.
+#' @keywords internal
+#' @seealso \code{\link{get_table}}, \code{\link{get_p}}
 db_get_table <- function(con, table_name = "ts", vfilter = NULL,
                          data.table = (table_name != "p"),
                          sf = (table_name == "p"),

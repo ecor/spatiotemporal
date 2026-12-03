@@ -1,7 +1,28 @@
 NULL
-## Inserisce le righe di x (data.frame o sf, nomi gia' in stile PostgreSQL)
-## nella tabella table_name, con una tabella temporanea e i cast ai tipi del
-## database. Restituisce gli id inseriti.
+
+#' Insert rows into a database table
+#'
+#' Low-level insertion used by \code{\link{put_in_table}} and
+#' \code{\link{write_db_to_postgres}}. The rows are written into a temporary
+#' table as text and copied into \code{table_name} with
+#' \code{INSERT ... SELECT}, casting each column to the type of the database;
+#' \code{sf} geometries are transformed to EPSG:4326 and written with
+#' \code{ST_GeomFromEWKT}. Columns of \code{x} not in the table are ignored.
+#'
+#' @param con a \code{DBIConnection}.
+#' @param x data frame, \code{data.table} or \code{sf} object with the rows.
+#' @param table_name name of the table.
+#' @param keep_id logical. If \code{TRUE} the identifiers of \code{x}
+#'   (\code{ID}/\code{id}) are written, otherwise they are assigned by the
+#'   database.
+#' @param on_conflict \code{"error"} or \code{"nothing"}
+#'   (\code{ON CONFLICT DO NOTHING}: rows violating a unique constraint are
+#'   skipped).
+#'
+#' @return integer vector with the identifiers of the inserted rows (empty if
+#'   the table has no \code{id} column). Errors if the insertion fails.
+#' @keywords internal
+#' @seealso \code{\link{put_in_table}}
 db_insert <- function(con, x, table_name, keep_id = FALSE, on_conflict = "error") {
   types <- db_column_types(con, table_name)
   if (nrow(types) == 0) stop("Table '", table_name, "' not found in the database.")

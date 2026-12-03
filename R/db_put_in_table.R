@@ -1,5 +1,25 @@
 NULL
-## put_in_table() con database come destinazione
+
+#' Insert rows into a spatiotemporal database
+#'
+#' Database counterpart of \code{\link{put_in_table}}. Missing foreign keys
+#' (\code{<table>_id}) are found from the columns \code{<table>_<field>} of
+#' \code{x} (e.g. \code{provider_name} gives \code{provider_id}); lookup
+#' values not found and \code{NA} in non-nullable foreign keys raise an
+#' error. The rows are then inserted with \code{\link{db_insert}}.
+#'
+#' @param x data frame, \code{data.table} or \code{sf} object with the rows.
+#' @param con a \code{DBIConnection}.
+#' @param table_name name of the table.
+#' @param sf logical, not used (kept for consistency with
+#'   \code{\link{put_in_table}}).
+#' @param on_conflict \code{"error"} or \code{"nothing"}, see
+#'   \code{\link{db_insert}}.
+#'
+#' @return \code{con}, with the identifiers of the inserted rows in
+#'   \code{attr(con, "inserted_id")}.
+#' @keywords internal
+#' @seealso \code{\link{put_in_table}}
 db_put_in_table <- function(x, con, table_name = "provider", sf = FALSE,
                             on_conflict = "error") {
   check_db_packages()

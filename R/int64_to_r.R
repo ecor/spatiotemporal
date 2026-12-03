@@ -1,6 +1,16 @@
 NULL
-## bigint (integer64 con RPostgres) -> integer di R se i valori ci stanno,
-## altrimenti double: stessi tipi dell'oggetto R db, senza dipendere da bit64
+
+#' Convert integer64 columns to R numbers
+#'
+#' Converts the \code{integer64} columns (PostgreSQL \code{bigint} read with
+#' \code{RPostgres}) to R \code{integer}, as in the R object
+#' \code{\link{db}}, or to \code{double} if some values exceed the range of
+#' R integers. It does not need the \code{bit64} package.
+#'
+#' @param x a data frame or \code{data.table}.
+#'
+#' @return \code{x} without \code{integer64} columns.
+#' @keywords internal
 int64_to_r <- function(x) {
   for (it in names(x)) {
     v <- x[[it]]
