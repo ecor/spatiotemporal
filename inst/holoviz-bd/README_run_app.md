@@ -115,6 +115,7 @@ start_spatiotemporal_db_app(python = "~/.virtualenvs/r-reticulate/bin/python")
 | `connection ... failed: fe_sendauth: no password supplied` | No password in the `.env` file / `PGPASSWORD` / `~/.pgpass`. |
 | `connection to server at "127.0.0.1", port ... failed` | The Docker database is not running (`docker ps`) or `STDB_PORT` is not the published port. |
 | `tables ['p', 'ts', 'variable'] not found` | The database is empty: load `data(db)` with `write_db_to_postgres()` or start the Docker image with its data. |
-| New data not shown | Stations and availability are cached: press **Reload from database** in the sidebar, then reload the page. |
+| New data not shown | Stations and availability are cached and read from the summary views: press **Reload from database** in the sidebar (it refreshes the views), then reload the page. |
+| The app takes minutes to open | The summary views are missing (warning in the log): create them once with `stdb_refresh_summaries(con)` in R or `python stdb_pg.py --env ../docker/.env --refresh`. |
 | Page loads but plots stay empty | The websocket origin was refused (see the log). Open the app with the URL returned by the function. |
 | Blank basemap | Tiles are downloaded by the browser and may be blocked by the local network: choose another basemap or use `STDB_TILES` (see `inst/holoviz/README.md`). |

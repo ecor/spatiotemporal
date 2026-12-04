@@ -54,5 +54,5 @@ get_ts(x = con, p_id = 49, variable_id = 7)
 
 }
 \seealso{
-\code{\link{read_db_from_postgres}}
+\code{\link{read_db_from_postgres}}, \code{\link{stdb_refresh_summaries}}
 }

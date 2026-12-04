@@ -20,7 +20,7 @@ NULL
 #'
 #' @return \code{con}, invisibly.
 #' @export
-#' @seealso \code{\link{read_db_from_postgres}}
+#' @seealso \code{\link{read_db_from_postgres}}, \code{\link{stdb_refresh_summaries}}
 #'
 #' @examples
 #' \dontrun{
@@ -58,5 +58,7 @@ write_db_to_postgres <- function(db, con, create_schema = TRUE, timescaledb = NA
     }
   }
   DBI::dbExecute(con, "ANALYZE")
+  ## summary tables used by the HoloViz app (inst/holoviz-bd)
+  stdb_refresh_summaries(con, verbose = verbose)
   invisible(con)
 }
