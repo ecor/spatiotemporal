@@ -1,0 +1,28 @@
+# systemd unit of the public HoloViz explorer.
+# Install as root:
+#   cp spatiotemporal-public.service /etc/systemd/system/
+#   systemctl daemon-reload && systemctl enable --now spatiotemporal-public
+# Check paths and user below before installing.
+[Unit]
+Description=spatiotemporal public explorer (Panel, behind nginx)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ecor
+WorkingDirectory=/home/ecor/local/rpackages/jrc/spatiotemporal/inst/holoviz-bd
+Environment=STDB_ENV_FILE=/home/ecor/local/rpackages/jrc/spatiotemporal/inst/docker/.env.www
+Environment=STDB_PYTHON=/home/ecor/.virtualenvs/r-reticulate/bin/python
+Environment=STDB_PUBLIC_HOST=rendena103.cloud
+Environment=STDB_PUBLIC_PREFIX=spatiotemporal
+Environment=STDB_PUBLIC_PORT=5010
+ExecStart=/home/ecor/local/rpackages/jrc/spatiotemporal/inst/holoviz-bd/deploy/run_public.sh
+Restart=always
+RestartSec=10
+# hardening
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

@@ -33,5 +33,7 @@
   `ts_summary_attrvalue` (`inst/docker/initdb/40_summaries.sql`), used by the
   HoloViz app to start in seconds with hundreds of millions of rows; called by
   `write_db_to_postgres()` and by the SSOD vignette.
+* `inst/holoviz-bd/deploy`: public deployment of the explorer (app option
+  `--public`, read-only database user, nginx + HTTPS, systemd unit).
 * New tests in `tests/testthat` (run only if `STDB_TEST_DBNAME` is set).
 * `DBI`, `dbplyr`, `RPostgres`/`RPostgreSQL` added to Suggests.

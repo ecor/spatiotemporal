@@ -9,6 +9,9 @@ time series are queried on demand for the selected stations and period.
 Run:
     panel serve app.py --show --args --env ../docker/.env
     STDB_ENV_FILE=../docker/.env panel serve app.py --show
+
+Public mode (read-only database user, behind nginx; see deploy/README.md):
+    panel serve app.py ... --args --env ../docker/.env.www --public
     PGHOST=127.0.0.1 PGPORT=55432 PGDATABASE=spatiotemporal PGUSER=ecor panel serve app.py --show
 """
 
@@ -39,24 +42,33 @@ DEFAULT_ENV = HERE.parent / "docker" / ".env"
 # --------------------------------------------------------------------------- #
 # Data
 # --------------------------------------------------------------------------- #
-def _env_file() -> str:
-    """.env file: --env argument, then STDB_ENV_FILE, then inst/docker/.env if present
-    (empty string = only PG* environment variables / ~/.pgpass)."""
+def _args():
+    """--env: .env file (then STDB_ENV_FILE, then inst/docker/.env if present;
+    empty = only PG* environment variables / ~/.pgpass).
+    --public (or STDB_PUBLIC=1): public mode, for a read-only database user:
+    no "Reload from database" button, no connection details shown, cache of
+    stations/availability renewed every STDB_CACHE_TTL seconds (default 3600)."""
     ap = argparse.ArgumentParser(add_help=False)
     ap.add_argument("--env", default=os.environ.get("STDB_ENV_FILE"))
+    ap.add_argument("--public", action="store_true", default=os.environ.get("STDB_PUBLIC", "0") == "1")
     a, _ = ap.parse_known_args(sys.argv[1:])
-    if a.env:
-        return str(Path(a.env).expanduser())
-    return str(DEFAULT_ENV) if DEFAULT_ENV.exists() else ""
+    env = str(Path(a.env).expanduser()) if a.env else (str(DEFAULT_ENV) if DEFAULT_ENV.exists() else "")
+    return env, a.public
 
 
-@pn.cache
+ENV_FILE, PUBLIC = _args()
+# public mode: the summary views are refreshed by the owner of the database
+# (stdb_refresh_summaries() in R); the app reads them again after the TTL
+CACHE_TTL = float(os.environ.get("STDB_CACHE_TTL", "3600")) if PUBLIC else None
+
+
+@pn.cache(ttl=CACHE_TTL)
 def get_db(env_file: str) -> stdb_pg.SpatioTemporalPG:
-    # cached: shared by all the browser sessions until "Reload from database"
+    # cached: shared by all the browser sessions (until "Reload from database",
+    # or for CACHE_TTL seconds in public mode)
     return stdb_pg.connect(env_file or None, verbose=True)
 
 
-ENV_FILE = _env_file()
 DB = get_db(ENV_FILE)
 ST_LABEL = DB.station_label()                    # p_id -> name
 VAR_LABEL = DB.variable_label()                  # variable_id -> name
@@ -417,7 +429,8 @@ def schema_view():
         edge_line_width=1.5, xaxis=None, yaxis=None, height=340, padding=0.15, responsive=True, title="Foreign keys (child → parent table)",
         tools=["hover"])
     labels = hv.Labels(_circle_layout(nodes), ["x", "y"], "index").opts(text_color="white", text_font_size="9pt")
-    return pn.Column(pn.pane.Markdown(f"**Source:** `{DB.source}`"), graph * labels,
+    source = (f"PostgreSQL database `{DB.params.get('dbname')}`" if PUBLIC else f"`{DB.source}`")
+    return pn.Column(pn.pane.Markdown(f"**Source:** {source}"), graph * labels,
                      pn.FlexBox(*cards))
 
 
@@ -481,8 +494,14 @@ sidebar = [
     w_variable, w_variable_desc, w_stations, btn_clear, w_provider, w_dates,
     pn.pane.Markdown("**Aggregation**"), w_agg, w_cover,
     pn.layout.Divider(), w_basemap, w_basemap_alpha, w_compare, w_attr, w_minyears,
-    pn.layout.Divider(), download, btn_reload,
+    pn.layout.Divider(), download,
 ]
+if PUBLIC:
+    sidebar.append(pn.pane.Markdown(
+        "<small>Data: NOAA NCEI Global Summary of the Day (GSOD) and Synoptic Surface "
+        "Summary of the Day v2 (SSOD). Explorer: R package spatiotemporal.</small>"))
+else:
+    sidebar.append(btn_reload)
 
 def _tab(obj):
     return pn.Column(obj, min_height=500, sizing_mode="stretch_width")

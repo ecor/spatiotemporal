@@ -108,6 +108,11 @@ file-based explorer (`inst/holoviz/run_app.R`, port 5006) can run at the same
 time. See [`README_run_app.md`](README_run_app.md) for all options and
 troubleshooting.
 
+## Public deployment
+
+To publish the explorer on the web (no RStudio login, read-only database
+user, nginx + HTTPS), see [`deploy/README.md`](deploy/README.md).
+
 ## Files
 
 - `stdb_pg.py` – Python access layer to PostgreSQL: `connect()` and a
@@ -117,6 +122,7 @@ troubleshooting.
 - `app.py` – the Panel app (adapted from `inst/holoviz/app.py`).
 - `run_app.R` – start/stop the app from RStudio Server and open it through the RStudio proxy.
 - `requirements.txt` – Python packages (`psycopg` is the PostgreSQL driver).
+- `deploy/` – public deployment: `run_public.sh`, systemd unit, nginx site.
 
 ```python
 import stdb_pg

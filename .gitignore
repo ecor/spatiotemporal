@@ -58,3 +58,6 @@ inst/docker/.env
 # HoloViz apps: Python cache and links created by run_app.R
 inst/holoviz*/__pycache__/
 inst/holoviz*/app-spatiotemporal*.py
+
+# credentials of the read-only user of the public app
+inst/docker/.env.www
