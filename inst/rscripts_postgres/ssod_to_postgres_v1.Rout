@@ -1,0 +1,972 @@
+
+R version 4.5.2 (2025-10-31) -- "[Not] Part in a Rumble"
+Copyright (C) 2025 The R Foundation for Statistical Computing
+Platform: x86_64-pc-linux-gnu
+
+R is free software and comes with ABSOLUTELY NO WARRANTY.
+You are welcome to redistribute it under certain conditions.
+Type 'license()' or 'licence()' for distribution details.
+
+  Natural language support but running in an English locale
+
+R is a collaborative project with many contributors.
+Type 'contributors()' for more information and
+'citation()' on how to cite R or R packages in publications.
+
+Type 'demo()' for some demos, 'help()' for on-line help, or
+'help.start()' for an HTML browser interface to help.
+Type 'q()' to quit R.
+
+> ## =============================================================================
+> ## ssod_emea_to_postgres.R
+> ##
+> ## Loads the SSOD (NCEI Synoptic Surface Summary of the Day, v2) weather
+> ## stations of all the EMEA countries (Europe, Middle East, Africa) into the
+> ## spatiotemporal PostgreSQL / PostGIS / TimescaleDB database (Docker database
+> ## of inst/docker). Countries are loaded one after the other, AFRICA FIRST,
+> ## then the Middle East, then Europe.
+> ##
+> ## Based on the vignette spatiotemporal-db-ssod-postgres.Rmd, reorganised for
+> ## a large number of countries:
+> ##   * the list of the SSOD files is read ONCE per year (all countries) and kept
+> ##     in a local cache; each country takes its files by FIPS code;
+> ##   * each country is processed one YEAR at a time, so memory stays bounded;
+> ##   * each country-year is written with a single INSERT (all or nothing), and
+> ##     years already in the database are skipped: if the script is stopped, it
+> ##     can simply be run again and continues where it was;
+> ##   * an error in one country is logged and the script goes on with the next.
+> ##
+> ## SIZE: all EMEA countries are several hundred million rows in ts (tens of GB
+> ## before TimescaleDB compression). Check the free disk space of the server
+> ## and start with Africa (regions <- "Africa") if in doubt.
+> ##
+> ## Usage:
+> ##   source("ssod_emea_to_postgres.R")
+> ##   STDB_ENV_FILE=~/.../inst/docker/.env nohup Rscript ssod_emea_to_postgres.R > ssod_emea.log 2>&1 &
+> ##
+> ## Settings:
+> ##   STDB_ENV_FILE  .env file of inst/docker with the database credentials
+> ##   SSOD_DATA_DIR  local cache of the SSOD files (default ~/local/data/climate/ssod)
+> ##   regions, years, include/exclude countries: see "Parameters"
+> ## =============================================================================
+> 
+> env_file <- Sys.getenv("STDB_ENV_FILE",
++                        "~/local/rpackages/jrc/spatiotemporal/inst/docker/.env")
+> if (!file.exists(path.expand(env_file))) stop(".env file not found: ", env_file)
+> 
+> 
+> ## -----------------------------------------------------------------------------
+> ## Parameters
+> ## -----------------------------------------------------------------------------
+> library(spatiotemporal)
+Loading required package: sf
+Linking to GEOS 3.10.2, GDAL 3.4.3, PROJ 8.2.0; sf_use_s2() is TRUE
+Loading required package: data.table
+> library(data.table)
+> library(sf)
+> library(httr)
+> library(xml2)
+> 
+> regions <- "Africa" ##c("Africa", "Middle East", "Europe")   # order of loading
+> years <- 1900:2026            # years without data are skipped
+> skip_loaded_years <- TRUE     # skip country-years that already have data in ts
+> include_iso3 <- NULL          # e.g. c("MAR", "DZA"): only these countries
+> exclude_iso3 <- NULL          # e.g. c("RUS"): countries to leave out
+> operator_name <- NULL         # NULL = first operator of the database
+> listing_max_age_days <- 30    # yearly file lists older than this are read again
+> # (the lists of the last two years are always refreshed)
+> wpath <- path.expand(Sys.getenv("SSOD_DATA_DIR", "~/local/data/climate/ssod"))
+> log_file <- file.path(wpath, "ssod_emea_load_log.csv")
+> 
+> 
+> ## -----------------------------------------------------------------------------
+> ## EMEA countries and their FIPS codes (used by NCEI in the SSOD file names)
+> ## -----------------------------------------------------------------------------
+> ## Africa and Europe: continent of countrycode::codelist; Middle East: list
+> ## below (Western Asia, Turkey, Cyprus, Caucasus; Egypt is in Africa).
+> middle_east_iso3 <- c("ARE", "BHR", "CYP", "IRN", "IRQ", "ISR", "JOR", "KWT", "LBN",
++                       "OMN", "PSE", "QAT", "SAU", "SYR", "TUR", "YEM",
++                       "ARM", "AZE", "GEO")
+> cl <- as.data.table(countrycode::codelist)[
++   !is.na(fips) & !is.na(iso3c),
++   .(country = country.name.en, iso2c, iso3c, fips, continent)]
+> cl[, region := fifelse(iso3c %in% middle_east_iso3, "Middle East",
++                        fifelse(continent %in% c("Africa", "Europe"), continent, NA_character_))]
+> emea <- cl[region %in% regions]
+> if (!is.null(include_iso3)) emea <- emea[iso3c %in% include_iso3]
+> if (!is.null(exclude_iso3)) emea <- emea[!(iso3c %in% exclude_iso3)]
+> emea[, region := factor(region, levels = regions)]
+> setorder(emea, region, country)
+> cat("Countries to load:", nrow(emea), "\n")
+Countries to load: 57 
+> print(emea[, .N, by = region])
+   region     N
+   <fctr> <int>
+1: Africa    57
+> 
+> 
+> ## -----------------------------------------------------------------------------
+> ## Connection and registry tables common to all countries
+> ## -----------------------------------------------------------------------------
+> con <- stdb_connect(env_file = env_file)
+> print(con)
+<PqConnection> spatiotemporal@127.0.0.1:55432
+> 
+> providers <- get_providers(x = con)
+> if (!("ssod" %in% providers$name)) {
++   con <- put_in_table(data.table(name = "ssod"), db = con, table_name = "provider")
++   providers <- get_providers(x = con)
++ }
+> ssod_provider_id <- providers$ID[providers$name == "ssod"]
+> gsod_provider_id <- providers$ID[providers$name == "gsod"]
+> 
+> operators <- get_operators(x = con)
+> operator_id <- if (is.null(operator_name)) min(operators$ID) else
++   operators$ID[operators$name == operator_name]
+> 
+> new_variables <- data.table(
++   name = c("SNDP", "FRSHTT"),
++   description = c("Snow depth in millimetres to tenths. Missing = NA",
++                   paste("Present weather / occurrence flag (GSOD FRSHTT:",
++                         "Fog, Rain-Drizzle, Snow-Ice, Hail, Thunder, Tornado).",
++                         "value: numeric code; attrvalue: original string")),
++   provider_name = "gsod"
++ )
+> existing <- get_variable(x = con, provider_id = gsod_provider_id)$name
+> new_variables <- new_variables[!(name %in% existing)]
+> if (nrow(new_variables) > 0) {
++   con <- put_in_table(new_variables, db = con, table_name = "variable")
++ }
+> variables  <- get_variable(x = con, provider_id = gsod_provider_id)
+> attributes <- get_attribute(x = con)
+> 
+> 
+> ## -----------------------------------------------------------------------------
+> ## SSOD files: yearly lists (all countries) and downloads, with local cache
+> ## -----------------------------------------------------------------------------
+> base_url <- "https://www.ncei.noaa.gov/oa/synoptic-summary-of-the-day/"
+> pause_seconds <- 0.1   # small delay between downloads, be nice to the server
+> 
+> ## S3 keys of all the SSOD station files of one year (with pagination)
+> list_files_for_year_remote <- function(year) {
++   prefix <- sprintf("v2/access/by-year/%d/csv/SSOD_", year)
++   keys <- character()
++   token <- NULL
++   repeat {
++     query <- list(`list-type` = "2", prefix = prefix)
++     if (!is.null(token)) query$`continuation-token` <- token
++     resp <- GET(base_url, query = query)
++     stop_for_status(resp)
++     doc <- read_xml(content(resp, as = "text", encoding = "UTF-8"))
++     xml_ns_strip(doc)
++     keys <- c(keys, xml_text(xml_find_all(doc, ".//Contents/Key")))
++     if (identical(xml_text(xml_find_first(doc, ".//IsTruncated")), "true")) {
++       token <- xml_text(xml_find_first(doc, ".//NextContinuationToken"))
++     } else {
++       break
++     }
++   }
++   keys
++ }
+> 
+> ## yearly lists, read once and kept in <wpath>/ssod_lists/<year>.txt;
+> ## if NCEI is not reachable, the files already in the local cache are used
+> yearly_keys <- new.env()
+> list_files_for_year <- function(year) {
++   k <- as.character(year)
++   if (!is.null(yearly_keys[[k]])) return(yearly_keys[[k]])
++   list_dir <- file.path(wpath, "ssod_lists")
++   dir.create(list_dir, showWarnings = FALSE, recursive = TRUE)
++   f <- file.path(list_dir, sprintf("%d.txt", year))
++   current <- year >= as.integer(format(Sys.Date(), "%Y")) - 1
++   fresh <- file.exists(f) && !current &&
++     difftime(Sys.time(), file.mtime(f), units = "days") < listing_max_age_days
++   keys <- NULL
++   if (fresh) {
++     keys <- readLines(f)
++   } else {
++     keys <- tryCatch(list_files_for_year_remote(year), error = function(e) NULL)
++     if (!is.null(keys)) {
++       writeLines(keys, f)
++     } else if (file.exists(f)) {
++       keys <- readLines(f)
++     } else {
++       message("Listing not reachable for ", year, ": files in the local cache used")
++       cached <- list.files(file.path(wpath, "ssod_data", year), pattern = "^SSOD_.*\\.csv$")
++       keys <- if (length(cached)) sprintf("v2/access/by-year/%d/csv/%s", year, cached) else character()
++     }
++   }
++   yearly_keys[[k]] <- keys
++   keys
++ }
+> 
+> ## keys of one country for one year: FIPS code = 2 characters after "SSOD_"
+> country_keys <- function(year, fips) {
++   keys <- list_files_for_year(year)
++   keys[substr(basename(keys), 6, 7) == fips]
++ }
+> 
+> ## download one file into <wpath>/ssod_data/<year>/ (if not cached); returns the path
+> download_file <- function(key, year, overwrite = FALSE) {
++   dest_dir <- file.path(wpath, "ssod_data", year)
++   dir.create(dest_dir, showWarnings = FALSE, recursive = TRUE)
++   dest_file <- file.path(dest_dir, basename(key))
++   if (!file.exists(dest_file) || overwrite) {
++     resp <- tryCatch(GET(paste0(base_url, key)), error = function(e) NULL)
++     if (is.null(resp) || http_error(resp)) {
++       warning(sprintf("Failed to download %s - skipping", key))
++       return(NULL)
++     }
++     writeBin(content(resp, as = "raw"), dest_file)
++     Sys.sleep(pause_seconds)
++   }
++   dest_file
++ }
+> 
+> ## read files (all columns as character: station codes keep leading zeros)
+> read_files <- function(files, select = NULL) {
++   rbindlist(lapply(files, function(f)
++     tryCatch(fread(f, colClasses = "character", encoding = "UTF-8", select = select),
++              error = function(e) { warning("Failed to parse ", f, " - skipping"); NULL })),
++     fill = TRUE)
++ }
+> 
+> 
+> ## -----------------------------------------------------------------------------
+> ## From SSOD to GSOD names
+> ## -----------------------------------------------------------------------------
+> ssod2gsod <- c(
++   STATION = "STATION",
++   Station_name = "NAME",
++   DATE = "DATE",
++   LATITUDE = "LATITUDE",
++   LONGITUDE = "LONGITUDE",
++   ELEVATION = "ELEVATION",
++   mean_temperature = "TEMP",
++   mean_temperature_Measurement_Code = "TEMP_ATTRIBUTES",
++   mean_dew_point_temperature = "DEWP",
++   mean_dew_point_temperature_Measurement_Code = "DEWP_ATTRIBUTES",
++   mean_sea_level_pressure = "SLP",
++   mean_sea_level_pressure_Measurement_Code = "SLP_ATTRIBUTES",
++   mean_station_level_pressure = "STP",
++   mean_station_level_pressure_Measurement_Code = "STP_ATTRIBUTES",
++   mean_visibility = "VISIB",
++   mean_visibility_Measurement_Code = "VISIB_ATTRIBUTES",
++   mean_wind_speed = "WDSP",
++   mean_wind_speed_Measurement_Code = "WDSP_ATTRIBUTES",
++   max_wind_speed = "MXSPD",
++   max_wind_gust = "GUST",
++   max_temperature = "MAX",
++   max_temperature_Measurement_Code = "MAX_ATTRIBUTES",
++   min_temperature = "MIN",
++   min_temperature_Measurement_Code = "MIN_ATTRIBUTES",
++   total_precipitation = "PRCP",
++   total_precipitation_Measurement_Code = "PRCP_ATTRIBUTES",
++   snow_depth = "SNDP",
++   observed_pres_wx = "FRSHTT"
++ )
+> 
+> meta_cols <- c("STATION", "Station_name", "DATE", "LATITUDE", "LONGITUDE", "ELEVATION")
+> 
+> ## SSOD table -> wide table with GSOD names and numeric values
+> ssod_to_wide <- function(combined) {
++   w <- combined[, intersect(names(ssod2gsod), names(combined)), with = FALSE]
++   setnames(w, ssod2gsod[names(w)])
++   w[, DATE := as.Date(substr(DATE, 1, 10))]
++   num_cols <- intersect(c("LATITUDE", "LONGITUDE", "ELEVATION", variables$name), names(w))
++   num_cols <- setdiff(num_cols, "FRSHTT")
++   for (it in num_cols) {
++     v <- suppressWarnings(as.numeric(w[[it]]))
++     v[!is.na(v) & v <= -9999] <- NA
++     set(w, j = it, value = v)
++   }
++   unique(w, by = c("STATION", "DATE"))
++ }
+> 
+> ## wide table -> long table of ts (values + attributes + database ids)
+> wide_to_ts <- function(w, station_ids, action_id) {
++   id_cols <- c("STATION", "DATE")
++   var_cols <- intersect(variables$name, names(w))
++   att_cols <- intersect(attributes$name, names(w))
++   ts_v <- melt(w[, c(id_cols, setdiff(var_cols, "FRSHTT")), with = FALSE],
++                id.vars = id_cols, variable.name = "variable", value.name = "value",
++                variable.factor = FALSE)
++   if ("FRSHTT" %in% var_cols) {
++     ts_v <- rbind(ts_v, w[, .(STATION, DATE, variable = "FRSHTT",
++                               value = suppressWarnings(as.numeric(FRSHTT)))])
++   }
++   ts_a <- melt(w[, c(id_cols, att_cols), with = FALSE],
++                id.vars = id_cols, variable.name = "attribute_name", value.name = "attrvalue",
++                variable.factor = FALSE)
++   ts_a <- merge(ts_a, attributes[, .(attribute_id = ID, attribute_name = name, variable = variable_name)],
++                 by = "attribute_name")
++   ts_a[, attribute_name := NULL]
++   if ("FRSHTT" %in% var_cols) {
++     ts_a <- rbind(ts_a, w[, .(STATION, DATE, attrvalue = FRSHTT,
++                               attribute_id = NA_integer_, variable = "FRSHTT")])
++   }
++   ts_a[trimws(attrvalue) == "", attrvalue := NA]
++   out <- merge(ts_v, ts_a, by = c(id_cols, "variable"), all = TRUE)
++   out <- out[!(is.na(value) & is.na(attrvalue))]
++   out <- merge(out, variables[, .(variable = name, variable_id = ID)], by = "variable")
++   out <- merge(out, station_ids, by = "STATION")
++   out[, `:=`(timestamptz = as.POSIXct(DATE, tz = "UTC"), action_id = action_id)]
++   out[, .(attribute_id, variable_id, timestamptz, p_id, value, attrvalue, action_id)]
++ }
+> 
+> ## TRUE if ts already has values of these stations in this year
+> year_loaded <- function(p_ids, year) {
++   if (length(p_ids) == 0) return(FALSE)
++   nrow(DBI::dbGetQuery(con, sprintf(
++     "SELECT 1 FROM ts WHERE p_id IN (%s) AND timestamptz >= '%d-01-01' AND timestamptz < '%d-01-01' LIMIT 1",
++     paste(p_ids, collapse = ","), year, year + 1))) > 0
++ }
+> 
+> 
+> ## -----------------------------------------------------------------------------
+> ## Loading of one country
+> ## -----------------------------------------------------------------------------
+> ## one row of the loading log (same columns for every country, also on error)
+> result_row <- function(country, iso3c, fips, region, files = 0L, years = 0L, status = "") {
++   data.table(country = country, iso3c = iso3c, fips = fips, region = region,
++              files = as.integer(files), years = as.integer(years),
++              stations = 0L, new_stations = 0L, years_skipped = 0L,
++              rows = 0, inserted = 0, action_id = NA_integer_, minutes = NA_real_,
++              status = status)
++ }
+> 
+> load_ssod_country <- function(country, iso2c, iso3c, fips, region) {
++   t0 <- Sys.time()
++   message(sprintf("\n=========== %s (%s, FIPS %s) - %s ===========", country, iso3c, fips, region))
++   
++   ## ---- files of the country, year by year
++   keys_by_year <- lapply(years, country_keys, fips = fips)
++   names(keys_by_year) <- years
++   keys_by_year <- keys_by_year[lengths(keys_by_year) > 0]
++   n_files <- sum(lengths(keys_by_year))
++   result <- result_row(country, iso3c, fips, region, files = n_files,
++                        years = length(keys_by_year), status = "no data")
++   if (n_files == 0) {
++     message(country, ": no SSOD files")
++     return(result)
++   }
++   
++   ## ---- download (cache) of all the files of the country
++   files_by_year <- lapply(names(keys_by_year), function(y)
++     unlist(lapply(keys_by_year[[y]], download_file, year = as.integer(y))))
++   names(files_by_year) <- names(keys_by_year)
++   
++   ## ---- pass 1: stations (metadata columns only, all years)
++   meta <- rbindlist(lapply(files_by_year, read_files, select = meta_cols), fill = TRUE)
++   meta <- ssod_to_wide(meta)
++   stations <- meta[, .(NAME = NAME[1], LATITUDE = LATITUDE[!is.na(LATITUDE)][1],
++                        LONGITUDE = LONGITUDE[!is.na(LONGITUDE)][1],
++                        ELEVATION = ELEVATION[!is.na(ELEVATION)][1],
++                        BEGIN = min(DATE), END = max(DATE)), by = STATION]
++   rm(meta)
++   stations <- stations[!is.na(LATITUDE) & !is.na(LONGITUDE)]
++   stations[, `:=`(CTRY = fips, COUNTRY_NAME = country, ISO2C = iso2c, ISO3C = iso3c)]
++   prefix <- "SSOD station: data through NCEI Synoptic Summary of the Day v2"
++   stations$description <- purrr::pmap_chr(
++     stations[, .(STNID = STATION, NAME, CTRY, COUNTRY_NAME, ISO2C, ISO3C,
++                  LATITUDE, LONGITUDE, ELEVATION, BEGIN, END)],
++     function(...) {
++       row <- list(...)
++       paste(c(prefix, paste(names(row), row, sep = " : ")), collapse = " ; ")
++     })
++   stations[, code := sprintf("SSOD_%s", STATION)]
++   stations[, name2 := sprintf("%s (%s - %s)", code, NAME, iso2c)]
++   stations[, provider_name := "ssod"]
++   
++   p_ssod <- as.data.table(st_drop_geometry(get_p(x = con, provider_id = ssod_provider_id)))
++   p_ssod[, code := sub(" .*$", "", name2)]
++   new_stations <- stations[!(code %in% p_ssod$code)]
++   ## (values computed outside [ ] : inside, column names would mask the variables)
++   n_stations <- nrow(stations)
++   n_new <- nrow(new_stations)
++   result$stations <- n_stations
++   result$new_stations <- n_new
++   
++   ## ---- project and action (only now: nothing is written for countries without data)
++   project_name <- sprintf("ssod_%s", country)
++   if (!(project_name %in% get_projects(x = con)$name)) {
++     con <- put_in_table(data.table(name = project_name), db = con, table_name = "project")
++   }
++   con <- put_in_table(data.table(description = sprintf("SSOD %s %s", country,
++                                                        paste(range(years), collapse = "-")),
++                                  timestamptz = Sys.time(), operator_id = operator_id,
++                                  project_name = project_name),
++                       db = con, table_name = "action")
++   act_id <- attr(con, "inserted_id")
++   result$action_id <- act_id
++   
++   if (nrow(new_stations) > 0) {
++     new_p <- st_as_sf(new_stations[, .(name2, description, provider_name, LONGITUDE, LATITUDE)],
++                       coords = c("LONGITUDE", "LATITUDE"), crs = 4326)
++     con <- put_in_table(new_p, db = con, table_name = "p")
++     p_ssod <- as.data.table(st_drop_geometry(get_p(x = con, provider_id = ssod_provider_id)))
++     p_ssod[, code := sub(" .*$", "", name2)]
++   }
++   station_ids <- p_ssod[code %in% stations$code, .(STATION = sub("^SSOD_", "", code), p_id = ID)]
++   message(sprintf("%s: %d stations (%d new), %d years with files",
++                   country, nrow(stations), nrow(new_stations), length(files_by_year)))
++   
++   ## ---- pass 2: time series, one year at a time (one INSERT per year)
++   for (y in names(files_by_year)) {
++     yy <- as.integer(y)
++     w <- ssod_to_wide(read_files(files_by_year[[y]]))
++     ids_y <- station_ids[STATION %in% unique(w$STATION)]
++     if (skip_loaded_years && year_loaded(ids_y$p_id, yy)) {
++       result$years_skipped <- result$years_skipped + 1L
++       next
++     }
++     ts_y <- wide_to_ts(w, ids_y, act_id)
++     rm(w)
++     if (nrow(ts_y) == 0) next
++     con <- put_in_table(ts_y, db = con, table_name = "ts", on_conflict = "nothing")
++     result$rows <- result$rows + nrow(ts_y)
++     result$inserted <- result$inserted + length(attr(con, "inserted_id"))
++     rm(ts_y)
++     gc(verbose = FALSE)
++   }
++   
++   ## ---- an action that added nothing is removed
++   if (result$inserted == 0 && n_new == 0) {
++     DBI::dbExecute(con, sprintf("DELETE FROM action WHERE id = %d", act_id))
++     result$action_id <- NA_integer_
++   }
++   result$minutes <- round(as.numeric(difftime(Sys.time(), t0, units = "mins")), 1)
++   result$status <- "ok"
++   message(sprintf("%s: %s values inserted, %d years skipped (already loaded), %.1f min",
++                   country, format(result$inserted, big.mark = ","), result$years_skipped,
++                   result$minutes))
++   result
++ }
+> 
+> 
+> ## -----------------------------------------------------------------------------
+> ## Loading of all the EMEA countries (Africa first)
+> ## -----------------------------------------------------------------------------
+> loaded <- list()
+> for (i in seq_len(nrow(emea))) {
++   cc <- emea[i]
++   res <- tryCatch(
++     load_ssod_country(cc$country, cc$iso2c, cc$iso3c, cc$fips, as.character(cc$region)),
++     error = function(e) {
++       message("ERROR for ", cc$country, ": ", conditionMessage(e))
++       result_row(cc$country, cc$iso3c, cc$fips, as.character(cc$region),
++                  files = NA, years = NA, status = paste("error:", conditionMessage(e)))
++     })
++   res[, time := format(Sys.time(), "%Y-%m-%d %H:%M:%S")]
++   loaded[[i]] <- res
++   ## log of each country, appended to a CSV in the cache folder
++   fwrite(res, log_file, append = file.exists(log_file))
++ }
+
+=========== Algeria (DZA, FIPS AG) - Africa ===========
+Algeria: 207 stations (0 new), 120 years with files
+Algeria: 0 values inserted, 120 years skipped (already loaded), 6.1 min
+
+=========== Angola (AGO, FIPS AO) - Africa ===========
+Angola: 51 stations (51 new), 104 years with files
+Angola: 2,386,492 values inserted, 0 years skipped (already loaded), 8.5 min
+
+=========== Benin (BEN, FIPS BN) - Africa ===========
+Benin: 14 stations (14 new), 67 years with files
+Benin: 1,299,646 values inserted, 0 years skipped (already loaded), 3.2 min
+
+=========== Botswana (BWA, FIPS BC) - Africa ===========
+Botswana: 28 stations (28 new), 70 years with files
+Botswana: 1,465,825 values inserted, 0 years skipped (already loaded), 3.9 min
+
+=========== Burkina Faso (BFA, FIPS UV) - Africa ===========
+Burkina Faso: 17 stations (17 new), 58 years with files
+Burkina Faso: 1,827,052 values inserted, 0 years skipped (already loaded), 4.4 min
+
+=========== Burundi (BDI, FIPS BY) - Africa ===========
+Burundi: 3 stations (3 new), 58 years with files
+Burundi: 158,718 values inserted, 0 years skipped (already loaded), 1.2 min
+
+=========== Cameroon (CMR, FIPS CM) - Africa ===========
+Cameroon: 94 stations (94 new), 86 years with files
+Cameroon: 2,204,377 values inserted, 0 years skipped (already loaded), 16.2 min
+
+=========== Cape Verde (CPV, FIPS CV) - Africa ===========
+Cape Verde: 9 stations (9 new), 86 years with files
+Cape Verde: 904,804 values inserted, 0 years skipped (already loaded), 7.8 min
+
+=========== Central African Republic (CAF, FIPS CT) - Africa ===========
+Central African Republic: 21 stations (21 new), 58 years with files
+Central African Republic: 1,426,727 values inserted, 0 years skipped (already loaded), 11.2 min
+
+=========== Chad (TCD, FIPS CD) - Africa ===========
+Chad: 26 stations (26 new), 56 years with files
+Chad: 1,296,463 values inserted, 0 years skipped (already loaded), 11.0 min
+
+=========== Comoros (COM, FIPS CN) - Africa ===========
+Comoros: 9 stations (9 new), 83 years with files
+Comoros: 373,333 values inserted, 0 years skipped (already loaded), 4.0 min
+
+=========== Congo - Brazzaville (COG, FIPS CF) - Africa ===========
+Congo - Brazzaville: 24 stations (24 new), 66 years with files
+Congo - Brazzaville: 1,504,958 values inserted, 0 years skipped (already loaded), 13.8 min
+
+=========== Congo - Kinshasa (COD, FIPS CG) - Africa ===========
+Congo - Kinshasa: 67 stations (67 new), 104 years with files
+Congo - Kinshasa: 1,326,831 values inserted, 0 years skipped (already loaded), 18.1 min
+
+=========== Côte d’Ivoire (CIV, FIPS IV) - Africa ===========
+Côte d’Ivoire: 21 stations (21 new), 62 years with files
+Côte d’Ivoire: 1,790,573 values inserted, 0 years skipped (already loaded), 15.9 min
+
+=========== Djibouti (DJI, FIPS DJ) - Africa ===========
+Djibouti: 7 stations (7 new), 69 years with files
+Djibouti: 279,013 values inserted, 0 years skipped (already loaded), 3.3 min
+
+=========== Egypt (EGY, FIPS EG) - Africa ===========
+Egypt: 99 stations (99 new), 119 years with files
+Egypt: 5,879,168 values inserted, 0 years skipped (already loaded), 31.8 min
+
+=========== Equatorial Guinea (GNQ, FIPS EK) - Africa ===========
+Equatorial Guinea: 6 stations (6 new), 45 years with files
+Equatorial Guinea: 205,267 values inserted, 0 years skipped (already loaded), 0.9 min
+
+=========== Eritrea (ERI, FIPS ER) - Africa ===========
+Eritrea: 19 stations (19 new), 63 years with files
+Eritrea: 460,963 values inserted, 0 years skipped (already loaded), 2.3 min
+
+=========== Eswatini (SWZ, FIPS WZ) - Africa ===========
+Eswatini: 23 stations (23 new), 67 years with files
+Eswatini: 569,206 values inserted, 0 years skipped (already loaded), 2.2 min
+
+=========== Ethiopia (ETH, FIPS ET) - Africa ===========
+Ethiopia: 41 stations (41 new), 64 years with files
+Ethiopia: 1,949,969 values inserted, 0 years skipped (already loaded), 6.4 min
+
+=========== Gabon (GAB, FIPS GB) - Africa ===========
+Gabon: 23 stations (23 new), 59 years with files
+Gabon: 1,666,738 values inserted, 0 years skipped (already loaded), 5.0 min
+
+=========== Gambia (GMB, FIPS GA) - Africa ===========
+Gambia: 14 stations (14 new), 67 years with files
+Gambia: 316,958 values inserted, 0 years skipped (already loaded), 2.1 min
+
+=========== Ghana (GHA, FIPS GH) - Africa ===========
+Ghana: 27 stations (27 new), 79 years with files
+Ghana: 1,237,723 values inserted, 0 years skipped (already loaded), 4.2 min
+
+=========== Guinea (GIN, FIPS GV) - Africa ===========
+Guinea: 16 stations (16 new), 59 years with files
+Guinea: 713,231 values inserted, 0 years skipped (already loaded), 3.6 min
+
+=========== Guinea-Bissau (GNB, FIPS PU) - Africa ===========
+Guinea-Bissau: 5 stations (5 new), 59 years with files
+Guinea-Bissau: 241,897 values inserted, 0 years skipped (already loaded), 1.2 min
+
+=========== Kenya (KEN, FIPS KE) - Africa ===========
+Kenya: 47 stations (47 new), 77 years with files
+Kenya: 3,530,821 values inserted, 0 years skipped (already loaded), 8.4 min
+
+=========== Lesotho (LSO, FIPS LT) - Africa ===========
+Lesotho: 3 stations (3 new), 67 years with files
+Lesotho: 190,472 values inserted, 0 years skipped (already loaded), 1.1 min
+
+=========== Liberia (LBR, FIPS LI) - Africa ===========
+Liberia: 3 stations (3 new), 49 years with files
+Liberia: 161,510 values inserted, 0 years skipped (already loaded), 0.7 min
+
+=========== Libya (LBY, FIPS LY) - Africa ===========
+Libya: 56 stations (56 new), 82 years with files
+Libya: 3,391,810 values inserted, 0 years skipped (already loaded), 8.7 min
+
+=========== Madagascar (MDG, FIPS MA) - Africa ===========
+Madagascar: 40 stations (40 new), 75 years with files
+Madagascar: 3,290,215 values inserted, 0 years skipped (already loaded), 6.2 min
+
+=========== Malawi (MWI, FIPS MI) - Africa ===========
+Malawi: 27 stations (27 new), 95 years with files
+Malawi: 1,350,661 values inserted, 0 years skipped (already loaded), 6.5 min
+
+=========== Mali (MLI, FIPS ML) - Africa ===========
+Mali: 35 stations (35 new), 71 years with files
+Mali: 3,070,019 values inserted, 0 years skipped (already loaded), 7.7 min
+
+=========== Mauritania (MRT, FIPS MR) - Africa ===========
+Mauritania: 31 stations (31 new), 71 years with files
+Mauritania: 2,482,483 values inserted, 0 years skipped (already loaded), 6.9 min
+
+=========== Mauritius (MUS, FIPS MP) - Africa ===========
+Mauritius: 13 stations (13 new), 65 years with files
+Mauritius: 811,969 values inserted, 0 years skipped (already loaded), 2.1 min
+
+=========== Mayotte (MYT, FIPS MF) - Africa ===========
+Mayotte: 14 stations (14 new), 80 years with files
+Mayotte: 767,927 values inserted, 0 years skipped (already loaded), 2.2 min
+
+=========== Morocco (MAR, FIPS MO) - Africa ===========
+Morocco: 85 stations (0 new), 112 years with files
+Morocco: 0 values inserted, 112 years skipped (already loaded), 0.5 min
+
+=========== Mozambique (MOZ, FIPS MZ) - Africa ===========
+Mozambique: 62 stations (62 new), 82 years with files
+Mozambique: 3,583,371 values inserted, 0 years skipped (already loaded), 10.3 min
+
+=========== Namibia (NAM, FIPS WA) - Africa ===========
+Namibia: 62 stations (62 new), 77 years with files
+Namibia: 2,766,140 values inserted, 0 years skipped (already loaded), 7.6 min
+
+=========== Niger (NER, FIPS NG) - Africa ===========
+Niger: 25 stations (25 new), 69 years with files
+Niger: 3,427,836 values inserted, 0 years skipped (already loaded), 7.9 min
+
+=========== Nigeria (NGA, FIPS NI) - Africa ===========
+Nigeria: 77 stations (77 new), 95 years with files
+Nigeria: 1,931,839 values inserted, 0 years skipped (already loaded), 10.2 min
+
+=========== Rwanda (RWA, FIPS RW) - Africa ===========
+Rwanda: 4 stations (4 new), 59 years with files
+Rwanda: 322,974 values inserted, 0 years skipped (already loaded), 1.4 min
+
+=========== Réunion (REU, FIPS RE) - Africa ===========
+Réunion: 109 stations (109 new), 65 years with files
+Réunion: 6,290,869 values inserted, 0 years skipped (already loaded), 15.0 min
+
+=========== Senegal (SEN, FIPS SG) - Africa ===========
+Senegal: 25 stations (25 new), 67 years with files
+Senegal: 2,496,788 values inserted, 0 years skipped (already loaded), 5.9 min
+
+=========== Seychelles (SYC, FIPS SE) - Africa ===========
+Seychelles: 5 stations (5 new), 33 years with files
+Seychelles: 79,894 values inserted, 0 years skipped (already loaded), 0.5 min
+
+=========== Sierra Leone (SLE, FIPS SL) - Africa ===========
+Sierra Leone: 12 stations (12 new), 80 years with files
+Sierra Leone: 172,440 values inserted, 0 years skipped (already loaded), 1.5 min
+
+=========== Somalia (SOM, FIPS SO) - Africa ===========
+Somalia: 33 stations (33 new), 68 years with files
+Somalia: 535,808 values inserted, 0 years skipped (already loaded), 2.8 min
+
+=========== South Africa (ZAF, FIPS SF) - Africa ===========
+South Africa: 401 stations (401 new), 90 years with files
+South Africa: 22,728,443 values inserted, 0 years skipped (already loaded), 53.8 min
+
+=========== St. Helena (SHN, FIPS SH) - Africa ===========
+St. Helena: 9 stations (9 new), 116 years with files
+St. Helena: 808,810 values inserted, 0 years skipped (already loaded), 2.8 min
+
+=========== Sudan (SDN, FIPS SU) - Africa ===========
+Sudan: 50 stations (50 new), 76 years with files
+Sudan: 1,581,093 values inserted, 0 years skipped (already loaded), 5.4 min
+
+=========== São Tomé & Príncipe (STP, FIPS TP) - Africa ===========
+São Tomé & Príncipe: 2 stations (2 new), 52 years with files
+São Tomé & Príncipe: 99,776 values inserted, 0 years skipped (already loaded), 0.9 min
+
+=========== Tanzania (TZA, FIPS TZ) - Africa ===========
+Tanzania: 61 stations (61 new), 98 years with files
+Tanzania: 3,547,647 values inserted, 0 years skipped (already loaded), 9.8 min
+
+=========== Togo (TGO, FIPS TO) - Africa ===========
+Togo: 24 stations (24 new), 73 years with files
+Togo: 1,720,666 values inserted, 0 years skipped (already loaded), 4.6 min
+
+=========== Tunisia (TUN, FIPS TS) - Africa ===========
+Tunisia: 43 stations (0 new), 117 years with files
+Tunisia: 0 values inserted, 117 years skipped (already loaded), 0.6 min
+
+=========== Uganda (UGA, FIPS UG) - Africa ===========
+Uganda: 25 stations (25 new), 97 years with files
+Uganda: 1,120,076 values inserted, 0 years skipped (already loaded), 4.3 min
+
+=========== Western Sahara (ESH, FIPS WI) - Africa ===========
+Western Sahara: 3 stations (3 new), 75 years with files
+Western Sahara: 380,737 values inserted, 0 years skipped (already loaded), 1.5 min
+
+=========== Zambia (ZMB, FIPS ZA) - Africa ===========
+Zambia: 42 stations (42 new), 59 years with files
+Zambia: 2,110,009 values inserted, 0 years skipped (already loaded), 9.3 min
+
+=========== Zimbabwe (ZWE, FIPS ZI) - Africa ===========
+Zimbabwe: 50 stations (50 new), 66 years with files
+Zimbabwe: 2,054,037 values inserted, 0 years skipped (already loaded), 6.8 min
+> loaded <- rbindlist(loaded, fill = TRUE)
+> print(loaded[, .(country, region, files, stations, new_stations, years_skipped, inserted, minutes, status)])
+                     country region files stations new_stations years_skipped
+                      <char> <char> <int>    <int>        <int>         <int>
+ 1:                  Algeria Africa  5184      207            0           120
+ 2:                   Angola Africa  1257       51           51             0
+ 3:                    Benin Africa   384       14           14             0
+ 4:                 Botswana Africa   509       28           28             0
+ 5:             Burkina Faso Africa   524       17           17             0
+ 6:                  Burundi Africa    77        3            3             0
+ 7:                 Cameroon Africa  1153       94           94             0
+ 8:               Cape Verde Africa   316        9            9             0
+ 9: Central African Republic Africa   629       21           21             0
+10:                     Chad Africa   624       26           26             0
+11:                  Comoros Africa   176        9            9             0
+12:      Congo - Brazzaville Africa   688       24           24             0
+13:         Congo - Kinshasa Africa  1258       67           67             0
+14:            Côte d’Ivoire Africa   579       21           21             0
+15:                 Djibouti Africa   110        7            7             0
+16:                    Egypt Africa  2279       99           99             0
+17:        Equatorial Guinea Africa    75        6            6             0
+18:                  Eritrea Africa   314       19           19             0
+19:                 Eswatini Africa   265       23           23             0
+20:                 Ethiopia Africa   956       41           41             0
+21:                    Gabon Africa   716       23           23             0
+22:                   Gambia Africa   309       14           14             0
+23:                    Ghana Africa   599       27           27             0
+24:                   Guinea Africa   469       16           16             0
+25:            Guinea-Bissau Africa   161        5            5             0
+26:                    Kenya Africa  1165       47           47             0
+27:                  Lesotho Africa    98        3            3             0
+28:                  Liberia Africa    60        3            3             0
+29:                    Libya Africa  1222       56           56             0
+30:               Madagascar Africa  1236       40           40             0
+31:                   Malawi Africa   991       27           27             0
+32:                     Mali Africa  1079       35           35             0
+33:               Mauritania Africa   978       31           31             0
+34:                Mauritius Africa   238       13           13             0
+35:                  Mayotte Africa   245       14           14             0
+36:                  Morocco Africa  2089       85            0           112
+37:               Mozambique Africa  1516       62           62             0
+38:                  Namibia Africa  1067       62           62             0
+39:                    Niger Africa  1028       25           25             0
+40:                  Nigeria Africa  1741       77           77             0
+41:                   Rwanda Africa   153        4            4             0
+42:                  Réunion Africa  2033      109          109             0
+43:                  Senegal Africa   720       25           25             0
+44:               Seychelles Africa    39        5            5             0
+45:             Sierra Leone Africa   143       12           12             0
+46:                  Somalia Africa   410       33           33             0
+47:             South Africa Africa  7516      401          401             0
+48:               St. Helena Africa   273        9            9             0
+49:                    Sudan Africa   784       50           50             0
+50:      São Tomé & Príncipe Africa    82        2            2             0
+51:                 Tanzania Africa  1388       61           61             0
+52:                     Togo Africa   583       24           24             0
+53:                  Tunisia Africa  1309       43            0           117
+54:                   Uganda Africa   588       25           25             0
+55:           Western Sahara Africa   135        3            3             0
+56:                   Zambia Africa  1543       42           42             0
+57:                 Zimbabwe Africa  1022       50           50             0
+                     country region files stations new_stations years_skipped
+                      <char> <char> <int>    <int>        <int>         <int>
+    inserted minutes status
+       <num>   <num> <char>
+ 1:        0     6.1     ok
+ 2:  2386492     8.5     ok
+ 3:  1299646     3.2     ok
+ 4:  1465825     3.9     ok
+ 5:  1827052     4.4     ok
+ 6:   158718     1.2     ok
+ 7:  2204377    16.2     ok
+ 8:   904804     7.8     ok
+ 9:  1426727    11.2     ok
+10:  1296463    11.0     ok
+11:   373333     4.0     ok
+12:  1504958    13.8     ok
+13:  1326831    18.1     ok
+14:  1790573    15.9     ok
+15:   279013     3.3     ok
+16:  5879168    31.8     ok
+17:   205267     0.9     ok
+18:   460963     2.3     ok
+19:   569206     2.2     ok
+20:  1949969     6.4     ok
+21:  1666738     5.0     ok
+22:   316958     2.1     ok
+23:  1237723     4.2     ok
+24:   713231     3.6     ok
+25:   241897     1.2     ok
+26:  3530821     8.4     ok
+27:   190472     1.1     ok
+28:   161510     0.7     ok
+29:  3391810     8.7     ok
+30:  3290215     6.2     ok
+31:  1350661     6.5     ok
+32:  3070019     7.7     ok
+33:  2482483     6.9     ok
+34:   811969     2.1     ok
+35:   767927     2.2     ok
+36:        0     0.5     ok
+37:  3583371    10.3     ok
+38:  2766140     7.6     ok
+39:  3427836     7.9     ok
+40:  1931839    10.2     ok
+41:   322974     1.4     ok
+42:  6290869    15.0     ok
+43:  2496788     5.9     ok
+44:    79894     0.5     ok
+45:   172440     1.5     ok
+46:   535808     2.8     ok
+47: 22728443    53.8     ok
+48:   808810     2.8     ok
+49:  1581093     5.4     ok
+50:    99776     0.9     ok
+51:  3547647     9.8     ok
+52:  1720666     4.6     ok
+53:        0     0.6     ok
+54:  1120076     4.3     ok
+55:   380737     1.5     ok
+56:  2110009     9.3     ok
+57:  2054037     6.8     ok
+    inserted minutes status
+       <num>   <num> <char>
+> print(loaded[, .(countries = .N, with_data = sum(files > 0, na.rm = TRUE),
++                  stations = sum(stations, na.rm = TRUE), inserted = sum(inserted, na.rm = TRUE),
++                  errors = sum(startsWith(status, "error"))), by = region])
+   region countries with_data stations  inserted errors
+   <char>     <int>     <int>    <int>     <num>  <int>
+1: Africa        57        57     2349 108293072      0
+> 
+> 
+> ## -----------------------------------------------------------------------------
+> ## Checks: SSOD data in the database by country, database size
+> ## -----------------------------------------------------------------------------
+> by_station <- as.data.table(DBI::dbGetQuery(con, sprintf("
++   SELECT p.id AS p_id, p.name2, count(t.id) AS n_values,
++          min(t.timestamptz)::date AS first_day, max(t.timestamptz)::date AS last_day
++   FROM p LEFT JOIN ts t ON t.p_id = p.id
++   WHERE p.provider_id = %d
++   GROUP BY p.id, p.name2", ssod_provider_id)))
+> by_station[, iso2c := sub("^.* - ([A-Z]{2})\\)$", "\\1", name2)]
+> by_country <- merge(by_station[, .(stations = .N, n_values = sum(n_values),
++                                    first_day = min(first_day, na.rm = TRUE),
++                                    last_day = max(last_day, na.rm = TRUE)), by = iso2c],
++                     cl[, .(iso2c, country, region)], by = "iso2c", all.x = TRUE)
+> setorder(by_country, region, country)
+> print(by_country)
+     iso2c stations n_values  first_day   last_day                  country
+    <char>    <int>    <i64>     <Date>     <Date>                   <char>
+ 1:     DZ      207 14197545 1900-01-01 2026-11-28                  Algeria
+ 2:     AO       51  2386492 1915-01-01 2026-11-28                   Angola
+ 3:     BJ       14  1299646 1900-01-01 2026-11-28                    Benin
+ 4:     BW       28  1465825 1949-01-02 2026-11-28                 Botswana
+ 5:     BF       17  1827052 1949-04-01 2026-11-28             Burkina Faso
+ 6:     BI        3   158718 1957-04-01 2026-11-28                  Burundi
+ 7:     CM       94  2204377 1900-05-18 2026-11-28                 Cameroon
+ 8:     CV        9   904804 1906-01-01 2026-11-28               Cape Verde
+ 9:     CF       21  1426727 1949-04-01 2026-11-28 Central African Republic
+10:     TD       26  1296463 1949-04-01 2026-11-28                     Chad
+11:     KM        9   373333 1915-04-11 2026-11-28                  Comoros
+12:     CG       24  1504958 1907-01-01 2026-11-28      Congo - Brazzaville
+13:     CD       67  1326831 1908-09-01 2026-11-28         Congo - Kinshasa
+14:     CI       21  1790573 1943-06-01 2026-11-28            Côte d’Ivoire
+15:     DJ        7   279013 1949-02-10 2026-11-09                 Djibouti
+16:     EG       99  5879168 1900-01-01 2026-11-28                    Egypt
+17:     GQ        6   205267 1929-01-01 2026-11-28        Equatorial Guinea
+18:     ER       19   460963 1943-03-31 2022-05-04                  Eritrea
+19:     SZ       23   569206 1960-01-01 2026-11-28                 Eswatini
+20:     ET       41  1949969 1957-01-01 2026-11-28                 Ethiopia
+21:     GA       23  1666738 1949-03-07 2026-11-28                    Gabon
+22:     GM       14   316958 1907-01-02 2026-08-28                   Gambia
+23:     GH       27  1237723 1921-06-01 2026-11-28                    Ghana
+24:     GN       16   713231 1947-01-01 2026-11-28                   Guinea
+25:     GW        5   241897 1943-02-01 2026-11-28            Guinea-Bissau
+26:     KE       47  3530821 1900-01-01 2026-11-28                    Kenya
+27:     LS        3   190472 1959-07-01 2026-11-28                  Lesotho
+28:     LR        3   161510 1942-07-01 2026-11-28                  Liberia
+29:     LY       56  3391810 1943-11-30 2026-11-28                    Libya
+30:     MG       40  3290215 1900-01-01 2026-08-25               Madagascar
+31:     MW       27  1350661 1911-01-01 2026-11-28                   Malawi
+32:     ML       35  3070019 1907-04-05 2026-11-28                     Mali
+33:     MR       31  2482483 1943-04-01 2026-11-28               Mauritania
+34:     MU       13   811969 1914-12-31 2026-11-28                Mauritius
+35:     YT       14   767927 1947-01-01 2026-11-28                  Mayotte
+36:     MA       85  5996324 1910-01-01 2026-08-29                  Morocco
+37:     MZ       62  3583371 1901-01-01 2026-11-28               Mozambique
+38:     NA       62  2766140 1949-01-01 2026-11-28                  Namibia
+39:     NE       25  3427836 1949-04-01 2026-11-28                    Niger
+40:     NG       77  1931839 1900-01-01 2026-11-28                  Nigeria
+41:     RW        4   322974 1949-07-04 2026-11-28                   Rwanda
+42:     RE      109  6290869 1949-01-01 2026-11-28                  Réunion
+43:     SN       25  2496788 1900-01-02 2026-11-28                  Senegal
+44:     SC        5    79894 1912-01-01 2005-10-04               Seychelles
+45:     SL       12   172440 1900-01-01 2023-03-05             Sierra Leone
+46:     SO       33   535808 1900-01-03 2026-11-28                  Somalia
+47:     ZA      401 22728443 1900-02-01 2026-11-28             South Africa
+48:     SH        9   808810 1900-01-01 2026-11-28               St. Helena
+49:     SD       50  1581093 1900-07-08 2025-11-11                    Sudan
+50:     ST        2    99776 1973-01-01 2026-11-28      São Tomé & Príncipe
+51:     TZ       61  3547647 1900-01-01 2026-11-28                 Tanzania
+52:     TG       24  1720666 1900-01-01 2026-11-28                     Togo
+53:     TN       43  4222252 1900-01-01 2026-11-28                  Tunisia
+54:     UG       25  1120076 1902-01-01 2026-11-28                   Uganda
+55:     EH        3   380737 1931-01-03 2026-11-28           Western Sahara
+56:     ZM       42  2110009 1949-01-01 2026-11-28                   Zambia
+57:     ZW       50  2054037 1949-01-01 2026-11-28                 Zimbabwe
+     iso2c stations n_values  first_day   last_day                  country
+    <char>    <int>    <i64>     <Date>     <Date>                   <char>
+    region
+    <char>
+ 1: Africa
+ 2: Africa
+ 3: Africa
+ 4: Africa
+ 5: Africa
+ 6: Africa
+ 7: Africa
+ 8: Africa
+ 9: Africa
+10: Africa
+11: Africa
+12: Africa
+13: Africa
+14: Africa
+15: Africa
+16: Africa
+17: Africa
+18: Africa
+19: Africa
+20: Africa
+21: Africa
+22: Africa
+23: Africa
+24: Africa
+25: Africa
+26: Africa
+27: Africa
+28: Africa
+29: Africa
+30: Africa
+31: Africa
+32: Africa
+33: Africa
+34: Africa
+35: Africa
+36: Africa
+37: Africa
+38: Africa
+39: Africa
+40: Africa
+41: Africa
+42: Africa
+43: Africa
+44: Africa
+45: Africa
+46: Africa
+47: Africa
+48: Africa
+49: Africa
+50: Africa
+51: Africa
+52: Africa
+53: Africa
+54: Africa
+55: Africa
+56: Africa
+57: Africa
+    region
+    <char>
+> 
+> print(DBI::dbGetQuery(con, "SELECT pg_size_pretty(pg_database_size(current_database())) AS database_size"))
+  database_size
+1         17 GB
+> 
+> DBI::dbDisconnect(con)
+> 
+> proc.time()
+     user    system   elapsed 
+ 7147.064   238.916 24168.304 
