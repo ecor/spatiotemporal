@@ -21,9 +21,11 @@ Usage:
     db = stdb_pg.connect(env_file="../docker/.env")
     prcp = db.get_ts(p_id=[49], variable_id=[11], start="1990-01-01")
 
-Command line (connection test and summary):
+Command line (connection test and summary; --refresh creates/refreshes the
+summary views ts_summary_* that make the app start quickly):
 
     python stdb_pg.py --env ../docker/.env
+    python stdb_pg.py --env ../docker/.env --refresh
 """
 
 from __future__ import annotations
@@ -126,6 +128,9 @@ class SpatioTemporalPG:
     time_range: tuple = (None, None)
     n_valid: int = 0
     source: str = ""
+    summaries: bool = False      # True if the materialized views ts_summary_* exist
+    _attr_cache: dict = field(default_factory=dict, repr=False)
+    _schema_cache: list = field(default=None, repr=False)
 
     # ---- low level ------------------------------------------------------- #
     def connect(self) -> psycopg.Connection:
@@ -167,13 +172,26 @@ class SpatioTemporalPG:
         tables["p"] = _id_columns(p)
         self.tables = tables
 
-        # availability: valid values per variable, station and year (computed by the db)
-        av = self.query(
-            "SELECT variable_id, p_id, extract(year FROM timestamptz)::int AS year, count(*) AS n "
-            "FROM ts WHERE value IS NOT NULL GROUP BY 1, 2, 3")
+        # availability: valid values per variable, station and year. From the
+        # materialized view ts_summary_availability (fast) if it exists,
+        # otherwise computed on ts (slow with many rows: create the views with
+        # stdb_refresh_summaries() in R or `python stdb_pg.py --refresh`)
+        mviews = set(self.query("SELECT matviewname FROM pg_matviews "
+                                "WHERE schemaname = current_schema()")["matviewname"])
+        self.summaries = {"ts_summary_availability", "ts_summary_attrvalue"} <= mviews
+        if self.summaries:
+            av = self.query("SELECT variable_id, p_id, year, n FROM ts_summary_availability WHERE n > 0")
+            rng = self.query("SELECT min(first_time) AS t0, max(last_time) AS t1 FROM ts_summary_availability")
+        else:
+            print("[stdb_pg] WARNING: summary views not found, availability computed on ts (slow). "
+                  "Create them with stdb_refresh_summaries(con) in R or `python stdb_pg.py --refresh`.",
+                  flush=True)
+            av = self.query(
+                "SELECT variable_id, p_id, extract(year FROM timestamptz)::int AS year, count(*) AS n "
+                "FROM ts WHERE value IS NOT NULL GROUP BY 1, 2, 3")
+            rng = self.query("SELECT min(timestamptz) AS t0, max(timestamptz) AS t1 FROM ts")
         self.availability = av.astype({"variable_id": "int32", "p_id": "int32",
                                        "year": "int16", "n": "int32"})
-        rng = self.query("SELECT min(timestamptz) AS t0, max(timestamptz) AS t1 FROM ts")
         t0_, t1_ = _naive_utc(rng["t0"]).iloc[0], _naive_utc(rng["t1"]).iloc[0]
         self.time_range = (t0_, t1_)
         self.n_valid = int(self.availability["n"].sum())
@@ -212,11 +230,19 @@ class SpatioTemporalPG:
         return _PRCP_ATTR if variable_name.upper() == "PRCP" else {}
 
     def attr_values(self, variable_id: int, limit: int = 200) -> list[str]:
-        """Distinct attrvalue of a variable (computed by the database)."""
-        df = self.query("SELECT DISTINCT attrvalue FROM ts WHERE variable_id = %s "
-                        "AND attrvalue IS NOT NULL LIMIT %s", (int(variable_id), int(limit) * 5))
-        vals = sorted({str(v) for v in df["attrvalue"]}, key=lambda s: (len(s), s))
-        return vals[:limit]
+        """Distinct attrvalue of a variable (from ts_summary_attrvalue if available;
+        cached: computed once per variable for all the sessions)."""
+        key = (int(variable_id), int(limit))
+        if key not in self._attr_cache:
+            if self.summaries:
+                df = self.query("SELECT attrvalue FROM ts_summary_attrvalue WHERE variable_id = %s",
+                                (int(variable_id),))
+            else:
+                df = self.query("SELECT DISTINCT attrvalue FROM ts WHERE variable_id = %s "
+                                "AND attrvalue IS NOT NULL LIMIT %s", (int(variable_id), int(limit) * 5))
+            vals = sorted({str(v) for v in df["attrvalue"]}, key=lambda s: (len(s), s))
+            self._attr_cache[key] = vals[:limit]
+        return self._attr_cache[key]
 
     # ---- R-like getters (mirror get_p / get_ts) -------------------------- #
     def get_p(self, provider_id=None, bbox=None) -> pd.DataFrame:
@@ -265,25 +291,66 @@ class SpatioTemporalPG:
         df["attrvalue"] = df["attrvalue"].astype("category")
         return df
 
+    def refresh_summaries(self, verbose: bool = True) -> None:
+        """Create (if missing) or refresh the views ts_summary_* (as stdb_refresh_summaries() in R)."""
+        sql_file = Path(__file__).resolve().parent.parent / "docker" / "initdb" / "40_summaries.sql"
+        views = ["ts_summary_availability", "ts_summary_attrvalue"]
+        with self.connect() as con:
+            con.autocommit = True
+            existing = {r[0] for r in con.execute(
+                "SELECT matviewname FROM pg_matviews WHERE schemaname = current_schema()")}
+            for v in views:
+                if v in existing:
+                    t0 = time.time()
+                    con.execute(f"REFRESH MATERIALIZED VIEW CONCURRENTLY {v}")
+                    if verbose:
+                        print(f"{v} refreshed in {time.time() - t0:.1f} s", flush=True)
+            if not set(views) <= existing:
+                t0 = time.time()
+                sql = "\n".join(re.sub(r"--.*$", "", l) for l in sql_file.read_text().splitlines())
+                for stmt in re.split(r";\s*\n", sql):
+                    if stmt.strip():
+                        con.execute(stmt)
+                if verbose:
+                    print(f"summary views created in {time.time() - t0:.1f} s", flush=True)
+
+    def table_rows(self) -> dict[str, int]:
+        """Rows per table: exact for the small tables, from the summary view for ts
+        (or the planner estimate, without the views): count(*) on ts is too slow."""
+        out = {t: len(df) for t, df in self.tables.items()}
+        if self.summaries:
+            out["ts"] = int(self.query("SELECT sum(n_rows) AS n FROM ts_summary_availability")["n"].iloc[0] or 0)
+        else:
+            try:
+                n = self.query("SELECT approximate_row_count('ts') AS n")["n"].iloc[0]   # TimescaleDB
+            except Exception:
+                n = self.query("SELECT reltuples::bigint AS n FROM pg_class WHERE relname = 'ts'")["n"].iloc[0]
+            out["ts"] = int(max(n, 0))
+        return out
+
     def schema(self) -> list[dict]:
-        """Columns, types and foreign keys (same rule as the R README)."""
+        """Columns, types and foreign keys (same rule as the R README). Cached."""
+        if self._schema_cache is not None:
+            return self._schema_cache
         cols = self.query(
             "SELECT table_name, column_name, CASE WHEN data_type = 'USER-DEFINED' THEN udt_name "
             "ELSE data_type END AS type FROM information_schema.columns "
             "WHERE table_schema = current_schema() AND table_name = ANY(%s) "
             "ORDER BY table_name, ordinal_position", (SMALL_TABLES + ["p", "ts"],))
         names = set(cols["table_name"])
+        rows = self.table_rows()
         out = []
         for t in SMALL_TABLES + ["p", "ts"]:
             if t not in names:
                 continue
-            n = int(self.query(f'SELECT count(*) AS n FROM "{t}"')["n"].iloc[0])
+            n = rows.get(t, 0)
             c_list = []
             for _, r in cols[cols.table_name == t].iterrows():
                 c = "ID" if r.column_name == "id" else r.column_name
                 ref = c[:-3] if c.endswith("_id") and c[:-3] in names else None
                 c_list.append({"column": c, "type": r.type, "references": ref})
             out.append({"table": t, "rows": n, "columns": c_list})
+        self._schema_cache = out
         return out
 
 
@@ -305,7 +372,12 @@ def _parse_description(desc: str) -> dict:
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description="Test the connection to a spatiotemporal PostgreSQL db")
     ap.add_argument("--env", default=None, help=".env file of inst/docker (default: STDB_ENV_FILE)")
+    ap.add_argument("--refresh", action="store_true",
+                    help="create/refresh the summary views ts_summary_* (after loading new data)")
     a = ap.parse_args()
+    if a.refresh:
+        SpatioTemporalPG(params=connection_params(a.env)).refresh_summaries()
     db = connect(a.env, verbose=True)
+    print(f"summary views: {'yes' if db.summaries else 'NO (slow start: run with --refresh)'}")
     print(f"stations: {len(db.p)}  variables: {len(db.variable)}  valid values: {db.n_valid:,}")
     print(f"period: {db.time_range[0]:%Y-%m-%d} -> {db.time_range[1]:%Y-%m-%d}")

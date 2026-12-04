@@ -29,5 +29,9 @@
 * `inst/holoviz-bd`: HoloViz (Panel) explorer that reads the stations and the
   time series from the PostgreSQL database (credentials from the `.env` file),
   with `run_app.R` to start it from RStudio Server.
+* `stdb_refresh_summaries()`: materialized views `ts_summary_availability` and
+  `ts_summary_attrvalue` (`inst/docker/initdb/40_summaries.sql`), used by the
+  HoloViz app to start in seconds with hundreds of millions of rows; called by
+  `write_db_to_postgres()` and by the SSOD vignette.
 * New tests in `tests/testthat` (run only if `STDB_TEST_DBNAME` is set).
 * `DBI`, `dbplyr`, `RPostgres`/`RPostgreSQL` added to Suggests.

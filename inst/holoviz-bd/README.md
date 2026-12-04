@@ -31,15 +31,34 @@ fraction of valid days is below the *Min. valid days* slider (default 0.8).
 | What | When | How |
 |---|---|---|
 | stations (`p`), `variable`, `provider`, `attribute`, `action`, ... | at start | whole tables (small); `p` geometry → `lon`/`lat` (EPSG:4326) |
-| availability (valid days per variable × station × year), period, number of values | at start | aggregated **by the database** (`GROUP BY`) |
+| availability (valid days per variable × station × year), period, number of values | at start | from the summary view `ts_summary_availability` |
 | time series | on demand | `SELECT ... FROM ts WHERE variable_id = ANY(...) AND p_id = ANY(...) AND timestamptz BETWEEN ...` for the selected stations, variables and period only |
-| attribute values of a variable | on demand | `SELECT DISTINCT attrvalue ...` |
+| attribute values of a variable | on demand, cached | from the summary view `ts_summary_attrvalue` |
+| rows per table (Schema tab) | once, cached | small tables: exact; `ts`: from `ts_summary_availability` |
 
 So the app starts in a few seconds and uses little memory, even with
-millions of rows in `ts`. What is read at start is cached and shared by all
-the browser sessions: after loading new data into the database (e.g. with the
-vignette `spatiotemporal-db-ssod-postgres`), press **Reload from database** in
-the sidebar and then reload the page.
+hundreds of millions of rows in `ts`. What is read at start is cached and
+shared by all the browser sessions.
+
+## Summary views
+
+The two materialized views `ts_summary_availability` and
+`ts_summary_attrvalue` (defined in `inst/docker/initdb/40_summaries.sql`) are
+computed once by the database, so that the app does not scan the whole `ts`
+table at each start. Without them the app still works, but it computes the
+availability on `ts`, which takes minutes with many rows (a warning is
+printed in the log).
+
+The views are **not updated automatically**. After loading new data:
+
+- from R: `stdb_refresh_summaries(con)` (creates the views if missing;
+  `write_db_to_postgres()` and the vignette `spatiotemporal-db-ssod-postgres`
+  call it at the end);
+- from the shell: `python stdb_pg.py --env ../docker/.env --refresh`;
+- from the app: **Reload from database** in the sidebar refreshes the views,
+  then reload the page (F5).
+
+The Docker image creates them at the first start, after loading the data.
 
 ## Connection
 

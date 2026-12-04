@@ -474,6 +474,9 @@ if (sum(inserted$inserted) == 0 && nrow(new_stations) == 0) {
   DBI::dbExecute(con, sprintf("DELETE FROM action WHERE id = %d", action_id))
   message("Nothing new to load: action ", action_id, " removed")
 }
+
+## summary views of ts used by the HoloViz app (inst/holoviz-bd)
+stdb_refresh_summaries(con)
 ```
 
 # Checks

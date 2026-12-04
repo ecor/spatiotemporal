@@ -53,6 +53,7 @@ RUN set -eux; \
 # Eseguiti (in ordine alfabetico) solo al PRIMO avvio, con volume dati vuoto.
 COPY initdb/20_schema.sql  /docker-entrypoint-initdb.d/20_schema.sql
 COPY initdb/30_load_db.sh  /docker-entrypoint-initdb.d/30_load_db.sh
+COPY initdb/40_summaries.sql /docker-entrypoint-initdb.d/40_summaries.sql
 RUN chmod 0755 /docker-entrypoint-initdb.d/30_load_db.sh
 
 # Cartella dove montare i CSV prodotti da export_db_csv.R (sola lettura).

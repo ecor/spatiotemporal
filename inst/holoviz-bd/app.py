@@ -462,9 +462,16 @@ btn_reload = pn.widgets.Button(name="Reload from database", button_type="light")
 
 
 def _reload(event):
-    get_db.clear()
-    pn.state.notifications.info("Database cache cleared: reload the page (F5) to see the new data.",
-                                duration=8000)
+    btn_reload.loading = True
+    try:
+        pn.state.notifications.info("Refreshing the summary views of the database...", duration=4000)
+        DB.refresh_summaries(verbose=True)     # ts_summary_* (minutes with many rows)
+        get_db.clear()
+        pn.state.notifications.success("Done: reload the page (F5) to see the new data.", duration=10000)
+    except Exception as e:  # e.g. user without the rights to refresh the views
+        pn.state.notifications.error(f"Refresh failed: {e}", duration=15000)
+    finally:
+        btn_reload.loading = False
 
 
 btn_reload.on_click(_reload)
