@@ -111,6 +111,8 @@ country <- "Morocco"
 years <- 1900:2026          # years without data are skipped
 operator_name <- NULL       # NULL = first operator of the database
 wpath <- path.expand(Sys.getenv("SSOD_DATA_DIR", "~/local/data/climate/ssod"))
+force_download <- FALSE     # FALSE: station-year files already in wpath are not downloaded again;
+                            # TRUE: all the files are downloaded again (e.g. after an SSOD update)
 
 country_prefix <- countrycode::countrycode(country, "country.name", "fips")  # "MO" for Morocco
 project_name <- sprintf("ssod_%s", country)
@@ -251,18 +253,28 @@ list_cached_files_for_year <- function(year, country_prefix, wpath) {
 
 ## download one file into <wpath>/ssod_data/<year>/ (if not cached) and read
 ## it with all the columns as character (station codes keep leading zeros)
-download_one <- function(key, year, wpath, overwrite = FALSE) {
+download_one <- function(key, year, wpath, force_download = FALSE) {
   dest_dir <- file.path(wpath, "ssod_data", year)
   dir.create(dest_dir, showWarnings = FALSE, recursive = TRUE)
   dest_file <- file.path(dest_dir, basename(key))
-  if (!file.exists(dest_file) || overwrite) {
+  ## a file already present (and not empty) is downloaded again only with force_download = TRUE
+  if (force_download || !file.exists(dest_file) || file.size(dest_file) == 0) {
     resp <- tryCatch(GET(paste0(base_url, key)), error = function(e) NULL)
     if (is.null(resp) || http_error(resp)) {
-      warning(sprintf("Failed to download %s - skipping", key))
-      return(NULL)
+      if (file.exists(dest_file) && file.size(dest_file) > 0) {
+        warning(sprintf("Failed to download %s - local copy used", key))
+      } else {
+        warning(sprintf("Failed to download %s - skipping", key))
+        return(NULL)
+      }
+    } else {
+      ## written to a temporary file and then renamed: an interrupted download
+      ## never leaves a truncated file that would be taken as complete
+      tmp_file <- paste0(dest_file, ".part")
+      writeBin(content(resp, as = "raw"), tmp_file)
+      file.rename(tmp_file, dest_file)
+      Sys.sleep(pause_seconds)
     }
-    writeBin(content(resp, as = "raw"), dest_file)
-    Sys.sleep(pause_seconds)
   }
   tryCatch(fread(dest_file, colClasses = "character", encoding = "UTF-8"),
            error = function(e) {
@@ -284,7 +296,7 @@ for (year in years) {
   if (length(keys) == 0) next
   station_summary <- rbind(station_summary, data.table(year = year, n_stations = length(keys)))
   for (key in keys) {
-    df <- download_one(key, year, wpath)
+    df <- download_one(key, year, wpath, force_download = force_download)
     if (!is.null(df)) all_data[[length(all_data) + 1]] <- df
   }
 }
