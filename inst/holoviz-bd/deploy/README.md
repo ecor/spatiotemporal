@@ -22,6 +22,7 @@ Panel listens only on `127.0.0.1`: from outside the server only nginx (ports
 | `run_public.sh` | starts Panel in public mode (`--public`, `--prefix`, `--address 127.0.0.1`) |
 | `spatiotemporal-public.service` | systemd unit: starts `run_public.sh` at boot and restarts it on failure |
 | `nginx-spatiotemporal.conf` | nginx site: reverse proxy (with websockets) of `/spatiotemporal/` |
+| `apache-spatiotemporal.conf` | the same for **Apache**, when Apache already uses ports 80/443 (step 4b) |
 
 Public mode (`app.py --public`):
 
@@ -80,6 +81,28 @@ If nginx already serves other sites for `rendena103.cloud`, copy only the two
 Ports **80 and 443** must be open: in the firewall of the Aruba control
 panel and, if active, in `ufw` (`ufw allow 'Nginx Full'`). Port 5010 must
 stay closed. The certificate is renewed automatically by certbot.
+
+## 4b. Apache instead of nginx (as root)
+
+If ports 80/443 are already used by Apache (`ss -ltnp | grep ':80'` shows
+`apache2`), publish the app through Apache instead of nginx: Apache keeps
+serving its other sites. Do not start nginx (`systemctl disable --now nginx`
+or `apt remove nginx`).
+
+```bash
+apt install python3-certbot-apache
+a2enmod proxy proxy_http proxy_wstunnel headers
+cp /home/ecor/local/rpackages/jrc/spatiotemporal/inst/holoviz-bd/deploy/apache-spatiotemporal.conf \
+   /etc/apache2/conf-available/spatiotemporal.conf
+a2enconf spatiotemporal
+apache2ctl configtest && systemctl reload apache2
+
+certbot --apache -d rendena103.cloud       # certificate + HTTPS + redirect from HTTP
+```
+
+The configuration is global (`conf-available`), so it is valid for all the
+virtual hosts, also for the HTTPS one created by certbot. It needs Apache
+2.4.47 or newer (`apache2 -v`).
 
 ## 5. Service (as root)
 
