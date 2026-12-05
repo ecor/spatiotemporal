@@ -131,6 +131,7 @@ Open <https://rendena103.cloud/spatiotemporal/> from any browser.
 
 | Symptom | Cause / fix |
 |---|---|
+| App takes minutes to open | summary views missing (`WARNING: summary views not found` in `journalctl -u spatiotemporal-public`): run `stdb_refresh_summaries(con)` as owner, then restart the service |
 | `502 Bad Gateway` | Panel is not running: `systemctl status spatiotemporal-public`, `journalctl -u spatiotemporal-public` |
 | Page loads but stays empty | websocket refused: `STDB_PUBLIC_HOST` must be the host name in the browser address (`rendena103.cloud`); check the `Upgrade`/`Connection` headers in nginx |
 | `password authentication failed for user "www"` | wrong password in `.env.www`, or `create_www_user.R` not run |

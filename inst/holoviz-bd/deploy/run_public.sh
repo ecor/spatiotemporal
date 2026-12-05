@@ -13,6 +13,7 @@
 #   STDB_PUBLIC_PORT    local port                   (5010)
 #   STDB_PUBLIC_PROCS   Panel worker processes       (2)
 #   STDB_CACHE_TTL      seconds before stations and availability are read again (3600)
+#   STDB_DYNAMIC        1 = tabs computed only when opened (default 1 here)
 # =============================================================================
 set -euo pipefail
 
@@ -23,6 +24,7 @@ HOST="${STDB_PUBLIC_HOST:-rendena103.cloud}"
 PREFIX="${STDB_PUBLIC_PREFIX:-spatiotemporal}"
 PORT="${STDB_PUBLIC_PORT:-5010}"
 PROCS="${STDB_PUBLIC_PROCS:-2}"
+export STDB_DYNAMIC="${STDB_DYNAMIC:-1}"
 
 [ -x "$PYTHON" ] || { echo "Python not found: $PYTHON (set STDB_PYTHON)" >&2; exit 1; }
 [ -f "$ENV_FILE" ] || { echo ".env file not found: $ENV_FILE (see deploy/env.www.example)" >&2; exit 1; }

@@ -4,7 +4,7 @@
 #   systemctl daemon-reload && systemctl enable --now spatiotemporal-public
 # Check paths and user below before installing.
 [Unit]
-Description=spatiotemporal public explorer (Panel, behind nginx)
+Description=spatiotemporal public explorer (Panel, behind Apache/nginx)
 After=network-online.target docker.service
 Wants=network-online.target
 
@@ -17,6 +17,8 @@ Environment=STDB_PYTHON=/home/ecor/.virtualenvs/r-reticulate/bin/python
 Environment=STDB_PUBLIC_HOST=rendena103.cloud
 Environment=STDB_PUBLIC_PREFIX=spatiotemporal
 Environment=STDB_PUBLIC_PORT=5010
+# tabs computed only when opened (faster first page)
+Environment=STDB_DYNAMIC=1
 ExecStart=/home/ecor/local/rpackages/jrc/spatiotemporal/inst/holoviz-bd/deploy/run_public.sh
 Restart=always
 RestartSec=10
