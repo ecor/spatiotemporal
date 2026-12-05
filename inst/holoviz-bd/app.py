@@ -27,6 +27,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import holoviews as hv
+from holoviews.plotting.links import RangeToolLink
 import hvplot.pandas  # noqa: F401  (registers .hvplot)
 import panel as pn
 from holoviews.util.transform import lon_lat_to_easting_northing
@@ -273,11 +274,35 @@ def ts_plot(variable, stations, dates, step, cover, attrs):
     kind = "step" if step != "Daily" and variable in SUM_VARS else "line"
     unit = {"Daily": "daily", "Monthly": "monthly", "Yearly": "yearly"}[step]
     how = "total" if variable in SUM_VARS else "mean"
+    # no downsampling here (a DynamicMap does not fit in the layout with the
+    # range selector): long daily series are drawn with WebGL instead
     plot = df.hvplot(x="timestamptz", y="value", by="station", kind=kind, height=420, responsive=True,
                      xlabel="", ylabel=f"{variable} ({unit} {how})" if step != "Daily" else variable,
-                     downsample=(step == "Daily"), legend="top_left", grid=True,
+                     legend="top_left", grid=True,
                      hover_cols=["n_valid"]).opts(title=f"{variable} — {step.lower()} series")
-    return pn.pane.HoloViews(plot, linked_axes=False)
+    plot = plot.opts(hv.opts.Curve(backend_opts={"plot.output_backend": "webgl"}))
+    return pn.pane.HoloViews(_with_range_selector(plot, df, kind), linked_axes=False)
+
+
+def _with_range_selector(plot, df, kind="line"):
+    """Adds under `plot` a small overview of the whole series with a range
+    selector (as dygraphs::dyRangeSelector in R): drag or resize the grey box
+    to scroll / zoom the time axis of the main plot."""
+    overview = df.hvplot(x="timestamptz", y="value", by="station", kind=kind, height=90,
+                         responsive=True, legend=False, xlabel="", ylabel="", hover=False,
+                         grid=False, tools=[])
+    # no pan/zoom on the overview: dragging must move the selection box only
+    overview = overview.opts(hv.opts.Curve(default_tools=[], tools=[], yaxis=None, toolbar=None,
+                                           backend_opts={"plot.output_backend": "webgl"})).opts(
+        yaxis=None, toolbar=None, title="drag the box to scroll the time axis")
+    # initial selection: the last 10 years (or the whole series, if shorter),
+    # as the default window of dygraphs
+    t0, t1 = df["timestamptz"].min(), df["timestamptz"].max()
+    start = max(t0, t1 - pd.DateOffset(years=10))
+    # drag the square in the middle of the box to scroll, the squares on its
+    # sides to change the period; click outside the box to start a new one
+    RangeToolLink(overview, plot, axes=["x"], boundsx=(start, t1))
+    return (plot.opts(xlim=(start, t1)) + overview).cols(1).opts(shared_axes=False, merge_tools=False)
 
 
 @pn.depends(w_variable, w_compare, w_stations, w_dates, w_agg, w_cover)

@@ -14,7 +14,7 @@ Tabs:
 
 | Tab | What it shows |
 |---|---|
-| **Map & series** | stations on a selectable basemap, coloured by number of years with data for the chosen variable; click (toggle) or box-select stations; daily / monthly / yearly series |
+| **Map & series** | stations on a selectable basemap, coloured by number of years with data for the chosen variable; click (toggle) or box-select stations; daily / monthly / yearly series, with a range selector under the plot (as `dygraphs::dyRangeSelector`): drag the square in the middle of the box to scroll the time axis, the side squares to change the period |
 | **Compare variables** | the chosen variable plus others (e.g. PRCP + MAX + MIN) for the same stations, shared time axis |
 | **Availability** | heat-map station × year of valid days (all stations of the selected providers, or only the selected ones) |
 | **Climatology** | mean annual cycle per station + box-plots of monthly values |
