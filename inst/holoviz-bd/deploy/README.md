@@ -101,8 +101,9 @@ certbot --apache -d rendena103.cloud       # certificate + HTTPS + redirect from
 ```
 
 The configuration is global (`conf-available`), so it is valid for all the
-virtual hosts, also for the HTTPS one created by certbot. It needs Apache
-2.4.47 or newer (`apache2 -v`).
+virtual hosts, also for the HTTPS one created by certbot. The websocket
+(`/spatiotemporal/ws`) goes through `mod_proxy_wstunnel`, so it works with
+every Apache 2.4.
 
 ## 5. Service (as root)
 
@@ -133,7 +134,7 @@ Open <https://rendena103.cloud/spatiotemporal/> from any browser.
 |---|---|
 | App takes minutes to open | summary views missing (`WARNING: summary views not found` in `journalctl -u spatiotemporal-public`): run `stdb_refresh_summaries(con)` as owner, then restart the service |
 | `502 Bad Gateway` | Panel is not running: `systemctl status spatiotemporal-public`, `journalctl -u spatiotemporal-public` |
-| Page loads but stays empty | websocket refused: `STDB_PUBLIC_HOST` must be the host name in the browser address (`rendena103.cloud`); check the `Upgrade`/`Connection` headers in nginx |
+| Page loads but stays empty (only the blue header) | websocket not passing through the proxy: with Apache, use the current `apache-spatiotemporal.conf` (explicit `ws://` rule for `/spatiotemporal/ws`); otherwise websocket refused: `STDB_PUBLIC_HOST` must be the host name in the browser address (`rendena103.cloud`); check the `Upgrade`/`Connection` headers in nginx |
 | `password authentication failed for user "www"` | wrong password in `.env.www`, or `create_www_user.R` not run |
 | `permission denied for table ...` | tables created by another user: run `create_www_user.R` again |
 | certbot fails | ports 80/443 closed in the Aruba firewall, or DNS of `rendena103.cloud` not pointing to the server |
